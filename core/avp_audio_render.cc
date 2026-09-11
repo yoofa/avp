@@ -837,13 +837,13 @@ void AVPAudioRender::UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
   media::AudioTimestamp timestamp{};
   const bool have_timestamp =
       audio_track_ && audio_track_->GetTimestamp(&timestamp) == OK &&
-      timestamp.nanos > 0 && current_audio_config_.sample_rate > 0;
+      timestamp.timeNs > 0 && current_audio_config_.sample_rate > 0;
   if (have_timestamp) {
     const int64_t now_us = base::TimeMicros();
-    uint32_t played_frames = timestamp.position;
-    const int64_t elapsed_ns = now_us * 1000LL - timestamp.nanos;
+    int64_t played_frames = timestamp.framePosition;
+    const int64_t elapsed_ns = now_us * 1000LL - timestamp.timeNs;
     if (elapsed_ns > 0 && current_audio_config_.sample_rate > 0) {
-      played_frames += static_cast<uint32_t>(
+      played_frames += static_cast<int64_t>(
           elapsed_ns * current_audio_config_.sample_rate / 1000000000LL);
     }
     int64_t heard_pts_us = pcm_media_start_pts_us_ +
@@ -914,12 +914,12 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
   const int64_t current_sys_time_us = base::TimeMicros();
 
   // Extrapolate frame position forward from the timestamp's reference point.
-  uint32_t played_frames = ts.position;
-  if (have_position && ts.nanos > 0 && current_audio_config_.sample_rate > 0) {
+  int64_t played_frames = ts.framePosition;
+  if (have_position && ts.timeNs > 0 && current_audio_config_.sample_rate > 0) {
     const int64_t current_sys_time_ns = current_sys_time_us * 1000LL;
-    const int64_t elapsed_ns = current_sys_time_ns - ts.nanos;
+    const int64_t elapsed_ns = current_sys_time_ns - ts.timeNs;
     if (elapsed_ns > 0) {
-      played_frames += static_cast<uint32_t>(
+      played_frames += static_cast<int64_t>(
           elapsed_ns * current_audio_config_.sample_rate / 1000000000LL);
     }
   }

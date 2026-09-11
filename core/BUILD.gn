@@ -197,6 +197,15 @@ ave_library("avp_decoder_unittest") {
   ]
 }
 
+executable("audio_render_unittests") {
+  testonly = true
+  deps = [
+    ":avp_audio_render_unittest",
+    "//test:test_main",
+    "//test:test_support",
+  ]
+}
+
 executable("player_unittests") {
   testonly = true
   deps = [

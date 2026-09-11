@@ -43,8 +43,9 @@ class MockAudioTrack : public media::AudioTrack {
     if (!ts) {
       return -EINVAL;
     }
-    ts->position = position_;
-    ts->nanos = 0;
+    ts->framePosition = position_;
+    ts->timeNs = 0;
+    ts->quality = media::AudioTimestampQuality::ESTIMATED;
     return OK;
   }
 
@@ -93,7 +94,7 @@ class MockAudioTrack : public media::AudioTrack {
   const std::vector<uint8_t>& GetLastWriteData() const {
     return last_write_data_;
   }
-  void SetPosition(uint32_t position) { position_ = position; }
+  void SetPosition(int64_t position) { position_ = position; }
   void SetFramesWritten(uint32_t frames_written) {
     frames_written_ = frames_written;
   }
@@ -107,7 +108,7 @@ class MockAudioTrack : public media::AudioTrack {
   media::audio_config_t config_;
   AudioCallback callback_;
   void* cookie_{};
-  uint32_t position_ = 0;
+  int64_t position_ = 0;
   uint32_t frames_written_ = 0;
   size_t bytes_written_ = 0;
   int64_t start_time_us_ = 0;
@@ -520,6 +521,26 @@ TEST_F(AVPAudioRenderTest, CompressedAnchorUsesPlayedFramesMediaPosition) {
   mock_task_runner_factory_->runner()->RunDueTasks();
 
   EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), 1'023'219);
+}
+
+TEST_F(AVPAudioRenderTest, CompressedTimestampDoesNotWrapAt32Bits) {
+  media::audio_config_t config = media::DefaultAudioConfig;
+  config.sample_rate = 44100;
+  config.format = media::AUDIO_FORMAT_AAC_LC;
+  config.offload_info.format = media::AUDIO_FORMAT_AAC_LC;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  audio_render_->Start();
+
+  auto track = mock_audio_device_->last_track();
+  ASSERT_NE(track, nullptr);
+  track->SetPosition(int64_t{1} << 32);
+  audio_render_->RenderFrame(
+      CreateTestAACFrame(1'000'000, {0x11, 0x22, 0x33, 0x44}));
+  mock_task_runner_factory_->runner()->AdvanceTimeUs(1000);
+  mock_task_runner_factory_->runner()->RunDueTasks();
+
+  EXPECT_GT(mock_avsync_controller_->GetUpdateCount(), 0);
+  EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), 1'023'220);
 }
 
 TEST_F(AVPAudioRenderTest, CompressedFramesAreNotRealTimePaced) {

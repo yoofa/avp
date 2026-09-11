@@ -209,7 +209,7 @@ class AVPAudioRender : public AVPRender {
   int64_t total_bytes_written_ GUARDED_BY(mutex_);
   int64_t last_audio_pts_us_ GUARDED_BY(mutex_);
   int64_t last_position_log_time_us_ GUARDED_BY(mutex_){0};
-  uint32_t last_played_frames_ GUARDED_BY(mutex_){0};
+  int64_t last_played_frames_ GUARDED_BY(mutex_){0};
 
   // PCM write-pacing: prevent PCM sinks that accept data too quickly from
   // racing the clock ahead of real playout. Compressed/offload tracks are

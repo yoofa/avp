@@ -239,9 +239,8 @@ status_t WavFileAudioTrack::GetTimestamp(media::AudioTimestamp* ts) const {
   if (!ts) {
     return -EINVAL;
   }
-  ts->position = frames_written_;
-  ts->nanos = 0;
-  return OK;
+  // A file sink has no presentation clock.
+  return INVALID_OPERATION;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
