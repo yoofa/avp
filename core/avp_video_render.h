@@ -76,6 +76,9 @@ class AVPVideoRender : public AVPRender {
   void Flush() override EXCLUDES(mutex_);
 
  protected:
+  bool HasOutput() const override REQUIRES(mutex_) {
+    return video_render_ != nullptr;
+  }
   /**
    * @brief Internal frame rendering method that handles video data.
    * @param frame The video frame to render.

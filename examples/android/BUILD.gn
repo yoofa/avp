@@ -1,4 +1,5 @@
 import("//base/build/ave.gni")
+import("//third_party/jni_zero/jni_zero.gni")
 import("../../avp.gni")
 
 if (is_android) {
@@ -26,9 +27,15 @@ if (is_android) {
     target_sdk_version = 34
 
     deps = [ ":avpdemo_java" ]
+    srcjar_deps = [ ":avpdemo_jni_registration" ]
 
     # Bundle the native player library
     shared_libraries = [ "../../sdk/android:libavp" ]
+  }
+
+  generate_jni_registration("avpdemo_jni_registration") {
+    java_targets = [ ":AvpDemo" ]
+    native_deps = [ "../../sdk/android:libavp" ]
   }
 
   ave_android_library("avpdemo_java") {

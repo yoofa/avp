@@ -32,7 +32,7 @@ using ave::media::Message;
 namespace ave {
 namespace player {
 
-class AVPDecoder : public AVPDecoderBase, public CodecCallback {
+class AVPDecoder : public AVPDecoderBase {
  public:
   enum {
     kWhatInputDiscontinuity = 'inDi',
@@ -86,24 +86,24 @@ class AVPDecoder : public AVPDecoderBase, public CodecCallback {
   void OnStart() override;
   void OnPause() override;
   void OnResume() override;
+  void OnPreview() override;
+  void ResumeInternal();
   void OnFlush() override;
   void OnShutdown() override;
   bool DoRequestInputBuffers() override;
 
   status_t FillCodecBuffer(const std::shared_ptr<CodecBuffer>& buffer);
 
-  // CodecCallback
-  void OnInputBufferAvailable(size_t index) override;
-  void OnOutputBufferAvailable(size_t index) override;
-  void OnOutputFormatChanged(const std::shared_ptr<MediaMeta>& format) override;
-  void OnError(status_t err) override;
-  void OnFrameRendered(std::shared_ptr<Message> notify) override;
   // CodecCallback event handler
   void HandleAnInputBuffer(size_t index);
   void HandleAnOutputBuffer(size_t index);
   void HandleAnOutputFormatChanged(const std::shared_ptr<MediaMeta>& format);
   void HandleAnCodecError(status_t err);
 
+  class Callback;
+  std::vector<std::shared_ptr<Callback>> callbacks_;
+  int64_t codec_generation_ = 0;
+  std::shared_ptr<MediaMeta> format_;
   std::shared_ptr<CodecFactory> codec_factory_;
   std::shared_ptr<Codec> decoder_;
   std::shared_ptr<VideoRender> video_render_;
@@ -117,6 +117,7 @@ class AVPDecoder : public AVPDecoderBase, public CodecCallback {
   // starve the codec of that buffer.
   std::vector<size_t> pending_input_buffer_indices_;
   std::vector<size_t> pending_output_buffer_indices_;
+  bool preview_ = false;
   bool eos_reached_ = false;
   bool eos_sent_ = false;
 };

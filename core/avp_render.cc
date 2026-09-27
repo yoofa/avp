@@ -20,7 +20,7 @@ namespace {
 // after a segment refill. Keep a bounded 150 ms tolerance: longer stalls are
 // still caught up by dropping stale video rather than growing A/V latency.
 constexpr int64_t kVideoDropThresholdUs = 150000;
-}
+}  // namespace
 
 AVPRender::AVPRender(base::TaskRunnerFactory* task_runner_factory,
                      IAVSyncController* avsync_controller)
@@ -75,6 +75,13 @@ void AVPRender::RenderFrame(std::shared_ptr<media::MediaFrame> frame,
     }
   }
 
+  if (!running_) {
+    if (render_event) {
+      render_event->OnRenderEvent(false);
+    }
+    return;
+  }
+
   // Add frame to queue
   bool was_empty = frame_queue_.empty();
   auto stream_type = frame->stream_type();
@@ -113,6 +120,7 @@ void AVPRender::Start() {
   if (!running_) {
     running_ = true;
     paused_ = false;
+    preview_ = false;
 
     // Start processing queued frames
     if (!frame_queue_.empty()) {
@@ -126,14 +134,30 @@ void AVPRender::Stop() {
   if (running_) {
     running_ = false;
     paused_ = false;
+    preview_ = false;
     update_generation_++;
 
     // Clear the frame queue
     while (!frame_queue_.empty()) {
+      ReleaseFrame(frame_queue_.front(), false);
       frame_queue_.pop();
     }
     queue_cond_.notify_all();
   }
+}
+
+void AVPRender::PreviewOneFrame() {
+  std::scoped_lock lock(mutex_);
+  preview_ = true;
+  paused_ = false;
+  if (!frame_queue_.empty()) {
+    ScheduleNextFrame();
+  }
+}
+
+void AVPRender::Shutdown() {
+  Stop();
+  task_runner_.reset();
 }
 
 void AVPRender::Pause() {
@@ -149,6 +173,7 @@ void AVPRender::Resume() {
   std::scoped_lock lock(mutex_);
   if (running_ && paused_) {
     paused_ = false;
+    preview_ = false;
 
     // Resume processing queued frames
     if (!frame_queue_.empty()) {
@@ -164,6 +189,7 @@ void AVPRender::Flush() {
 
   // Clear the frame queue
   while (!frame_queue_.empty()) {
+    ReleaseFrame(frame_queue_.front(), false);
     frame_queue_.pop();
   }
   queue_cond_.notify_all();
@@ -241,6 +267,16 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
     return;
   }
 
+  if (!HasOutput()) {
+    ReleaseFrame(frame_queue_.front(), false);
+    frame_queue_.pop();
+    queue_cond_.notify_all();
+    if (!frame_queue_.empty()) {
+      ScheduleNextFrame();
+    }
+    return;
+  }
+
   uint64_t next_render_delay_us = 0;
 
   auto& entry = frame_queue_.front();
@@ -270,7 +306,7 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
     AVE_LOG(LS_VERBOSE) << "OnRenderTask: video frame pts=" << frame_pts_us
                         << " late_us=" << late_us
                         << " rendered_count=" << frames_rendered_count_;
-    if (sync_enabled_ && late_us > kVideoDropThresholdUs &&
+    if (!preview_ && sync_enabled_ && late_us > kVideoDropThresholdUs &&
         frames_rendered_count_ > 0) {
       // too late, drop the frame (only after at least one frame was rendered)
       AVE_LOG_IF(LS_INFO,
@@ -283,7 +319,7 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
       ReleaseFrame(entry, false);
       frame_queue_.pop();
       queue_cond_.notify_all();
-    } else if (late_us > -5000 || frames_rendered_count_ == 0) {
+    } else if (preview_ || late_us > -5000 || frames_rendered_count_ == 0) {
       // Render if: not too early, OR this is the very first frame ever
       // (first frame may arrive "late" due to codec startup latency while
       // the audio clock has already advanced; always display first frame)
@@ -314,6 +350,11 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
           << " delay_us=" << next_render_delay_us
           << " queue_size=" << frame_queue_.size();
     }
+  }
+  if (preview_ && consumed) {
+    preview_ = false;
+    paused_ = true;
+    return;
   }
   // Schedule next frame if queue is not empty
   if (!frame_queue_.empty()) {

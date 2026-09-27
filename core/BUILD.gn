@@ -33,6 +33,8 @@ ave_library("avplayer") {
   sources = [
     "avplayer.cc",
     "avplayer.h",
+    "boost/sml.hpp",
+    "player_state_machine.h",
   ]
 
   deps = [
@@ -137,7 +139,10 @@ ave_library("avp_decoder") {
     "//base:buffers",
     "//base:logging",
     "//media/audio",
+    "//media/codec:codec_id",
     "//media/foundation:aac_util",
+    "//media/foundation:handler",
+    "//media/foundation:media_mimes",
   ]
 
   deps += [
@@ -206,12 +211,23 @@ executable("audio_render_unittests") {
   ]
 }
 
+ave_library("avplayer_lifecycle_unittest") {
+  testonly = true
+  sources = [ "avplayer_lifecycle_unittest.cc" ]
+  deps = [
+    ":avplayer",
+    "//test:test_support",
+  ]
+  cflags = [ "-Wno-multichar" ]
+}
+
 executable("player_unittests") {
   testonly = true
   deps = [
     ":avp_audio_render_unittest",
     ":avp_render_unittest",
     ":avp_video_render_unittest",
+    ":avplayer_lifecycle_unittest",
     ":avsync_controller_unittest",
     "//test:test_main",
     "//test:test_support",
@@ -223,6 +239,16 @@ executable("aac_offload_unittests") {
   deps = [
     ":avp_audio_render_unittest",
     ":avp_passthrough_decoder_unittest",
+    "//test:test_main",
+    "//test:test_support",
+  ]
+}
+
+executable("player_integration_unittests") {
+  testonly = true
+  sources = [ "avplayer_integration_unittest.cc" ]
+  deps = [
+    ":avplayer_builder",
     "//test:test_main",
     "//test:test_support",
   ]

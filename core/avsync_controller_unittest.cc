@@ -356,5 +356,17 @@ TEST_F(AVSyncControllerTest, ThreadSafety) {
   EXPECT_GE(controller_->GetPlaybackRate(), 0.0f);
 }
 
+TEST_F(AVSyncControllerTest, SystemClockRemainsFrozenWhilePaused) {
+  controller_->SetCurrentTime(1000000);
+  controller_->UpdateAnchor(500000, 1000000, 500000);
+  controller_->SetClockType(IAVSyncController::ClockType::kSystem);
+  controller_->Pause();
+  controller_->AdvanceTime(2000000);
+  EXPECT_EQ(controller_->GetMasterClock(), 500000);
+  controller_->Resume();
+  controller_->AdvanceTime(100000);
+  EXPECT_EQ(controller_->GetMasterClock(), 600000);
+}
+
 }  // namespace player
 }  // namespace ave

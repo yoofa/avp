@@ -33,8 +33,7 @@ using ave::media::MediaSource;
 using ave::media::ReplyToken;
 
 GenericSource::GenericSource(std::shared_ptr<DemuxerFactory> demuxer_factory)
-    : notify_(nullptr),
-      fd_(-1),
+    : fd_(-1),
       offset_(-1),
       length_(-1),
       duration_us_(-1LL),
@@ -47,11 +46,15 @@ GenericSource::GenericSource(std::shared_ptr<DemuxerFactory> demuxer_factory)
       started_(false),
       is_streaming_(false) {}
 
-GenericSource::~GenericSource() = default;
-
-void GenericSource::SetNotify(Notify* notify) {
+GenericSource::~GenericSource() {
+  if (looper_) {
+    looper_->stop();
+    looper_->unregisterHandler(id());
+  }
   std::scoped_lock lock(lock_);
-  notify_ = notify;
+  for (auto& source : sources_) {
+    source->Stop();
+  }
 }
 
 void GenericSource::ResetDataSource() {
@@ -132,6 +135,10 @@ void GenericSource::Start() {
 void GenericSource::Stop() {
   std::scoped_lock lock(lock_);
   started_ = false;
+  ++read_generation_;
+  if (looper_) {
+    std::make_shared<Message>(kWhatStop, shared_from_this())->post();
+  }
 }
 
 void GenericSource::Pause() {
@@ -295,7 +302,7 @@ status_t GenericSource::SelectTrack(size_t track_index, bool select) {
                timed_text_track_.index == track_index) {
       track = &timed_text_track_;
     }
-    if (track != nullptr) {
+    if (track == nullptr) {
       AVE_LOG(LS_ERROR) << "Cannot deselect track " << track;
       return ave::INVALID_OPERATION;
     }
@@ -303,6 +310,7 @@ status_t GenericSource::SelectTrack(size_t track_index, bool select) {
     track->source->Stop();
     track->source.reset();
     track->packet_source->Clear();
+    return ave::OK;
   }
 
   const auto source = sources_[track_index];
@@ -627,11 +635,17 @@ void GenericSource::PostReadBuffer(MediaType track_type) {
     auto message =
         std::make_shared<Message>(kWhatReadBuffer, shared_from_this());
     message->setInt32("track_type", static_cast<int32_t>(track_type));
+    message->setInt64("generation", read_generation_);
     message->post();
   }
 }
 
 void GenericSource::OnReadBuffer(const std::shared_ptr<Message>& message) {
+  int64_t generation = 0;
+  if (!message->findInt64("generation", &generation) ||
+      generation != read_generation_) {
+    return;
+  }
   int32_t type = 0;
   AVE_CHECK(message->findInt32("track_type", &type));
   // AVE_DCHECK(type >= 0 && type < static_cast<int32_t>(MediaType::MAX));
@@ -732,6 +746,12 @@ void GenericSource::ReadBuffer(MediaType track_type,
 }
 
 status_t GenericSource::DoSeek(int64_t seek_time_us, SeekMode mode) {
+  if (audio_track_.packet_source) {
+    audio_track_.packet_source->Clear();
+  }
+  if (video_track_.packet_source) {
+    video_track_.packet_source->Clear();
+  }
   if (video_track_.source != nullptr) {
     int64_t actual_time_us = 0;
     ReadBuffer(MediaType::VIDEO, seek_time_us, mode, &actual_time_us);
@@ -766,6 +786,21 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
       break;
     }
 
+    case kWhatStop: {
+      preparing_ = false;
+      pending_read_buffer_types_ = 0;
+      for (auto& source : sources_) {
+        source->Stop();
+      }
+      sources_.clear();
+      audio_track_ = {};
+      video_track_ = {};
+      subtitle_track_ = {};
+      timed_text_track_ = {};
+      demuxer_.reset();
+      break;
+    }
+
     case kWhatReadBuffer: {
       OnReadBuffer(message);
       break;
@@ -791,26 +826,26 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
 }
 
 void GenericSource::NotifyPrepared(status_t err) {
-  if (notify_ != nullptr) {
-    notify_->OnPrepared(err);
+  if (auto callback = notify()) {
+    callback->OnPrepared(err);
   }
 }
 
 void GenericSource::NotifyFlagsChanged(int32_t flags) {
-  if (notify_ != nullptr) {
-    notify_->OnFlagsChanged(flags);
+  if (auto callback = notify()) {
+    callback->OnFlagsChanged(flags);
   }
 }
 
 void GenericSource::NotifyVideoSizeChanged(std::shared_ptr<MediaMeta>& format) {
-  if (notify_ != nullptr) {
-    notify_->OnVideoSizeChanged(format);
+  if (auto callback = notify()) {
+    callback->OnVideoSizeChanged(format);
   }
 }
 
 void GenericSource::NotifyBuffering(int32_t percentage) {
-  if (notify_ != nullptr) {
-    notify_->OnBufferingUpdate(percentage);
+  if (auto callback = notify()) {
+    callback->OnBufferingUpdate(percentage);
   }
 }
 

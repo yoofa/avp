@@ -11,7 +11,7 @@
 #include <memory>
 #include <thread>
 
-#include "api/player_interface.h"
+#include "../api/player_interface.h"
 #include "base/test/mock_task_runner_factory.h"
 #include "media/foundation/media_frame.h"
 #include "media/foundation/media_meta.h"
@@ -226,18 +226,19 @@ TEST_F(AVPVideoRenderTest, RenderMultipleFrames) {
   auto frame3 = CreateTestVideoFrame(3000);
 
   int rendered = 0;
-  auto render_next = [&](bool) {
-    rendered++;
-    RunPendingTasks();
-  };
+  auto render_next = [&](bool) { rendered++; };
 
   video_render_->RenderFrame(frame1, render_next);
   video_render_->RenderFrame(frame2, render_next);
   video_render_->RenderFrame(frame3, render_next);
-  RunPendingTasks();
+  // RunDueTasks drains a snapshot; each frame schedules the next task only
+  // after its completion callback returns. Do not reenter the renderer.
+  for (int i = 0; i < 3; ++i) {
+    RunPendingTasks();
+  }
 
   EXPECT_EQ(rendered, 3);
-  EXPECT_EQ(mock_video_render_->GetReceivedFrames().size(), 3U);
+  ASSERT_EQ(mock_video_render_->GetReceivedFrames().size(), 3U);
   EXPECT_EQ(mock_video_render_->GetReceivedFrames()[0], frame1);
   EXPECT_EQ(mock_video_render_->GetReceivedFrames()[1], frame2);
   EXPECT_EQ(mock_video_render_->GetReceivedFrames()[2], frame3);
@@ -264,8 +265,9 @@ TEST_F(AVPVideoRenderTest, RenderFrameWhenPaused) {
   video_render_->RenderFrame(frame);
   RunPendingTasks();
 
-  // Frame should still be rendered when paused (pause affects timing, not
-  // rendering)
+  EXPECT_TRUE(mock_video_render_->GetReceivedFrames().empty());
+  video_render_->Resume();
+  RunPendingTasks();
   EXPECT_EQ(mock_video_render_->GetReceivedFrames().size(), 1U);
 }
 
@@ -365,7 +367,11 @@ TEST_F(AVPVideoRenderTest, HighFrameRateRendering) {
   for (const auto& frame : frames) {
     video_render_->RenderFrame(frame);
   }
-  RunPendingTasks();
+  for (int i = 0; i < kFrameCount; ++i) {
+    mock_avsync_controller_->SetCurrentTime(i * 1000);
+    mock_task_runner_factory_->runner()->AdvanceTimeUs(1000);
+    RunPendingTasks();
+  }
 
   // All frames should be rendered
   EXPECT_EQ(mock_video_render_->GetReceivedFrames().size(),

@@ -186,6 +186,8 @@ class Player {
      */
     virtual void OnPrepared(status_t err) {}
 
+    virtual void OnDataSourceSet(status_t err) {}
+
     /**
      * @brief Called when playback reaches the end of stream.
      */
@@ -293,6 +295,9 @@ class Player {
    * @brief Prepares the player for playback.
    * @return The status of the preparation.
    */
+  // Core controls submit commands. OK means accepted by the queue; legality
+  // is decided on the Player Looper. Invalid/repeated commands are no-ops.
+  // Preparing + Start remembers intent; a subsequent Pause cancels it.
   virtual status_t Prepare() = 0;
 
   /**
@@ -320,7 +325,8 @@ class Player {
    *        internal looper thread from the caller's thread. Must be called
    *        before the last shared_ptr to this player is released to prevent
    *        a self-join deadlock when ~Player() is triggered from the looper.
-   *        Must NOT be called from the player's internal looper thread.
+   *        Listener callbacks run on that thread; hand off Release to an
+   *        external owner. Calls from the player looper are rejected.
    */
   virtual void Release() = 0;
 
@@ -360,7 +366,9 @@ class Player {
   virtual status_t Reset() = 0;
 
   /**
-   * @brief Gets the duration of the media content.
+   * @brief Gets the last published duration, without calling ContentSource.
+   * Unavailable before Prepare completes and after cleanup begins.
+   * Dynamic values update on Source metadata hints, not on every query.
    * @param msec Output parameter for duration in milliseconds.
    * @return OK on success, or an error code.
    */
@@ -378,6 +386,9 @@ class Player {
    * @return True if playing, false otherwise.
    */
   virtual bool IsPlaying() const = 0;
+  // Nonblocking, thread-safe snapshot. A just-submitted command may not yet
+  // be reflected in this value. Release is outside the playback state machine.
+  virtual PlayerState GetState() const = 0;
 
   /**
    * @brief Gets the video width in pixels.
@@ -419,7 +430,9 @@ class Player {
   virtual size_t GetTrackCount() const = 0;
 
   /**
-   * @brief Gets the media metadata for the specified track.
+   * @brief Gets an independent copy of the last published track metadata.
+   * Metadata is published at Prepare completion and Source update hints,
+   * and cleared when session cleanup begins. Queries never call Source.
    * @param index The track index.
    * @return Shared pointer to MediaMeta, or nullptr if not found.
    */
@@ -427,10 +440,11 @@ class Player {
       size_t index) const = 0;
 
   /**
-   * @brief Selects or deselects the specified track.
+   * @brief Selects or deselects the specified track on Player Looper.
    * @param index The track index.
    * @param select True to select, false to deselect.
-   * @return OK on success, or an error code.
+   * @return The Source result, or INVALID_OPERATION in an invalid state.
+   * Cannot be called on the Player Looper thread because it waits for a reply.
    */
   virtual status_t SelectTrack(size_t index, bool select) = 0;
 

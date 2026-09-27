@@ -384,21 +384,16 @@ status_t HttpLiveSource::SetDataSource(
   return OK;
 }
 
-void HttpLiveSource::SetNotify(Notify* notify) {
-  std::scoped_lock lock(lock_);
-  notify_ = notify;
-}
-
 void HttpLiveSource::Prepare() {
   status_t err = OK;
-  Notify* notify = nullptr;
+  std::shared_ptr<Notify> callback;
   std::shared_ptr<media::MediaMeta> video_format;
   int32_t flags = FLAG_CAN_PAUSE;
 
   {
     std::scoped_lock lock(lock_);
     err = PrepareLocked();
-    notify = notify_;
+    callback = notify();
     if (err == OK) {
       if (playlist_.is_live) {
         flags |= FLAG_DYNAMIC_DURATION;
@@ -412,16 +407,16 @@ void HttpLiveSource::Prepare() {
     }
   }
 
-  if (!notify) {
+  if (!callback) {
     return;
   }
   if (err == OK) {
-    notify->OnFlagsChanged(flags);
+    callback->OnFlagsChanged(flags);
     if (video_format) {
-      notify->OnVideoSizeChanged(video_format);
+      callback->OnVideoSizeChanged(video_format);
     }
   }
-  notify->OnPrepared(err);
+  callback->OnPrepared(err);
 }
 
 void HttpLiveSource::Start() {

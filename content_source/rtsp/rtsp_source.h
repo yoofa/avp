@@ -39,7 +39,6 @@ class RTSPSource final : public ContentSource,
       const char* url,
       const std::unordered_map<std::string, std::string>& headers);
 
-  void SetNotify(Notify* notify) override;
   void Prepare() override;
   void Start() override;
   void Stop() override;
@@ -115,7 +114,6 @@ class RTSPSource final : public ContentSource,
   Track* FindTrackByTypeLocked(media::MediaType type);
 
   mutable std::mutex lock_;
-  Notify* notify_ = nullptr;
   std::string url_;
   std::unordered_map<std::string, std::string> headers_;
   std::string host_;

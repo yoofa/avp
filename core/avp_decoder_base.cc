@@ -73,8 +73,21 @@ void AVPDecoderBase::Pause() {
   msg->postAndWaitResponse(response);
 }
 
+void AVPDecoderBase::PauseAsync() {
+  std::make_shared<Message>(kWhatPause, shared_from_this())->post();
+}
+void AVPDecoderBase::Join() {
+  looper_->stop();
+}
+
 void AVPDecoderBase::Resume() {
   auto msg(std::make_shared<Message>(kWhatResume, shared_from_this()));
+  msg->post();
+}
+
+void AVPDecoderBase::Preview() {
+  auto msg = std::make_shared<Message>(kWhatResume, shared_from_this());
+  msg->setInt32("preview", 1);
   msg->post();
 }
 
@@ -166,15 +179,29 @@ void AVPDecoderBase::onMessageReceived(const std::shared_ptr<Message>& msg) {
     }
 
     case kWhatResume: {
-      OnResume();
+      if (msg->contains("preview")) {
+        OnPreview();
+      } else {
+        OnResume();
+      }
       break;
     }
     case kWhatFlush: {
+      int64_t generation = 0;
+      notify_->findInt64("stream_generation", &generation);
+      notify_->setInt64("stream_generation", generation + 1);
+      OnPause();
       OnFlush();
+      auto done = notify_->dup();
+      done->setInt32(kWhat, kWhatFlushComplete);
+      done->post();
       break;
     }
     case kWhatShutdown: {
       OnShutdown();
+      auto done = notify_->dup();
+      done->setInt32(kWhat, kWhatShutdownComplete);
+      done->post();
       // Unblock ShutdownSync() caller if this was a synchronous shutdown.
       std::shared_ptr<media::ReplyToken> replyId;
       if (msg->senderAwaitsResponse(replyId)) {

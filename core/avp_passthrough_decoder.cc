@@ -377,6 +377,16 @@ status_t AVPPassthroughDecoder::FetchInputData(
                           << err;
       if (err == media::ERROR_END_OF_STREAM) {
         reached_eos_ = true;
+        auto eos = MediaFrame::CreateShared(0, MediaType::AUDIO);
+        eos->SetEos(true);
+        auto done = notify_->dup();
+        done->setInt32(kWhat, 'eos ');
+        done->setInt32("is_audio", 1);
+        avp_render_->RenderFrame(eos, [done](bool rendered) {
+          if (rendered) {
+            done->post();
+          }
+        });
         AVE_LOG(LS_INFO) << "Passthrough decoder: End of stream reached";
       } else {
         ReportError(err);
@@ -419,15 +429,12 @@ void AVPPassthroughDecoder::OnInputBufferFilled(
 
   cached_bytes_ += prepared_packet->size();
 
-  avp_render_->RenderFrame(
-      prepared_packet,
-      [this, size = prepared_packet->size()](bool /*rendered*/) {
-        auto msg =
-            std::make_shared<Message>(kWhatBufferConsumed, shared_from_this());
-        msg->setInt32("generation", buffer_generation_);
-        msg->setInt32("size", static_cast<int32_t>(size));
-        msg->post();
-      });
+  auto consumed =
+      std::make_shared<Message>(kWhatBufferConsumed, shared_from_this());
+  consumed->setInt32("generation", buffer_generation_);
+  consumed->setInt32("size", static_cast<int32_t>(prepared_packet->size()));
+  avp_render_->RenderFrame(prepared_packet,
+                           [consumed](bool) { consumed->post(); });
 
   pending_buffers_to_drain_++;
   AVE_LOG(LS_VERBOSE) << "OnInputBufferFilled: #ToDrain="
@@ -447,10 +454,7 @@ void AVPPassthroughDecoder::OnBufferConsumed(int32_t size) {
 void AVPPassthroughDecoder::DoFlush(bool /*notifyComplete*/) {
   ++buffer_generation_;
   skip_rendering_until_media_time_us_ = -1;
-  if (aggregate_buffer_) {
-    // TODO: Fix MediaFrame interface
-    // aggregate_buffer_->setRange(0, 0);
-  }
+  aggregate_buffer_.reset();
   pending_audio_access_unit_ = nullptr;
   pending_audio_err_ = OK;
 

@@ -13,6 +13,20 @@
 namespace ave {
 namespace player {
 
+enum class PlayerState {
+  kIdle,
+  kPreparing,
+  kPrepared,
+  kPlaying,
+  kPaused,
+  kPlaybackCompleted,
+  kStopping,
+  kStopped,
+  kResetting,
+  kError,
+  kStarted = kPlaying,  // Compatibility with AvPlayer::State.
+};
+
 enum SeekMode : int32_t {
   SEEK_PREVIOUS_SYNC = 0,
   SEEK_NEXT_SYNC = 1,

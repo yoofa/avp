@@ -13,7 +13,7 @@
 #include "base/logging.h"
 #include "media/foundation/media_frame.h"
 
-#include "api/player_interface.h"
+#include "../api/player_interface.h"
 #include "mock_task_runner_factory.h"
 
 #include "test/gtest.h"
@@ -391,6 +391,37 @@ TEST_F(AVPRenderTest, TimestampUpdate) {
 
   avsync_controller_->SetCurrentTime(2000000);
   EXPECT_EQ(renderer_->GetCurrentTimeStamp(), 2000000);
+}
+
+TEST_F(AVPRenderTest, StopAndFlushReleaseQueuedFrameOwnershipExactlyOnce) {
+  renderer_->Start();
+  renderer_->Pause();
+  int released = 0;
+  auto callback = [&](bool rendered) {
+    EXPECT_FALSE(rendered);
+    ++released;
+  };
+  renderer_->RenderFrame(CreateTestFrame(media::MediaType::VIDEO, 0), callback);
+  renderer_->Flush();
+  EXPECT_EQ(released, 1);
+  renderer_->RenderFrame(CreateTestFrame(media::MediaType::VIDEO, 0), callback);
+  renderer_->Stop();
+  EXPECT_EQ(released, 2);
+  renderer_->Stop();
+  EXPECT_EQ(released, 2);
+}
+
+TEST_F(AVPRenderTest, PreviewRendersOnlyOneFrameAndRemainsPaused) {
+  renderer_->Start();
+  renderer_->Pause();
+  renderer_->RenderFrame(CreateTestFrame(media::MediaType::VIDEO, 1000000));
+  renderer_->RenderFrame(CreateTestFrame(media::MediaType::VIDEO, 2000000));
+  renderer_->PreviewOneFrame();
+  TriggerTaskRunner();
+  TriggerTaskRunner();
+  EXPECT_EQ(renderer_->GetRenderCount(), 1);
+  EXPECT_TRUE(renderer_->IsPaused());
+  EXPECT_EQ(renderer_->QueueSize(), 1U);
 }
 
 }  // namespace player

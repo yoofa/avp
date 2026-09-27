@@ -82,6 +82,11 @@ int64_t AVSyncControllerImpl::GetMasterClock() const {
     return 0;
   }
 
+  // For audio clock (default)
+  if (paused_) {
+    return pause_media_pts_us_;
+  }
+
   if (clock_type_ == ClockType::kSystem) {
     // For system clock, return elapsed time since start
     const int64_t now_us = GetCurrentSystemTimeUs();
@@ -91,11 +96,6 @@ int64_t AVSyncControllerImpl::GetMasterClock() const {
     }
     return anchor_media_pts_us_ +
            static_cast<int64_t>(static_cast<float>(delta) * playback_rate_);
-  }
-
-  // For audio clock (default)
-  if (paused_) {
-    return pause_media_pts_us_;
   }
 
   // Get current system time in microseconds

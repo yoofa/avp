@@ -6,13 +6,18 @@
  */
 #include "avplayer.h"
 
+#include <unistd.h>
 #include <array>
+#include <limits>
 #include <mutex>
+#include "base/buffer.h"
 #include "base/byte_utils.h"
 #include "base/checks.h"
 #include "base/errors.h"
 #include "base/logging.h"
 #include "base/task_util/default_task_runner_factory.h"
+#include "base/time_utils.h"
+#include "base/unique_fd.h"
 
 #include "media/foundation/media_errors.h"
 #include "media/foundation/media_meta.h"
@@ -28,6 +33,20 @@
 namespace ave {
 namespace player {
 
+namespace {
+std::shared_ptr<MediaMeta> CopyTrackMetadata(
+    const std::shared_ptr<MediaMeta>& format) {
+  if (!format) {
+    return nullptr;
+  }
+  auto copy = std::make_shared<MediaMeta>(*format);
+  if (auto data = copy->private_data()) {
+    copy->SetPrivateData(data->size(), data->data());
+  }
+  return copy;
+}
+}  // namespace
+
 AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
                    std::shared_ptr<DemuxerFactory> demuxer_factory,
                    std::shared_ptr<CodecFactory> codec_factory,
@@ -41,25 +60,26 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
       codec_factory_(std::move(codec_factory)),
       audio_device_(std::move(audio_device)),
       player_looper_(std::make_shared<Looper>()),
+      fsm_({[this](lifecycle::Action action) { transition_action_ = action; },
+            [this] { return source_ != nullptr; }}),
       pending_start_with_prepare_async_(false),
       paused_for_buffering_(false),
-      paused_by_client_(false),
       source_started_(false),
       scan_sources_pending_(false),
       audio_eos_(false),
       video_eos_(false),
-      resetting_(false),
-      resume_pending_(false),
-      previous_seek_time_us_(0),
       scan_sources_generation_(0),
-      poll_duration_generation_(0),
       flushing_audio_(NONE),
       flushing_video_(NONE) {
+  sync_controller_ = std::make_shared<AVSyncControllerImpl>();
   sync_enabled_ = sync_enabled;
   passthrough_policy_ = passthrough_policy;
   audio_only_ = audio_only;
+  configured_audio_only_ = audio_only;
   player_looper_->setName("AvPlayer");
-  ClearFlushComplete();
+  callback_runner_ =
+      std::make_unique<base::TaskRunner>(task_runner_factory_->CreateTaskRunner(
+          "AvPlayerSource", base::TaskRunnerFactory::Priority::NORMAL));
 }
 
 AvPlayer::~AvPlayer() {
@@ -82,139 +102,191 @@ AvPlayer::~AvPlayer() {
 }
 
 status_t AvPlayer::SetListener(std::shared_ptr<Listener> listener) {
+  std::scoped_lock lock(snapshot_mutex_);
   listener_ = std::move(listener);
   return ave::OK;
 }
 
-status_t AvPlayer::Init() {
-  player_looper_->start();
-  player_looper_->registerHandler(shared_from_this());
+std::shared_ptr<Player::Listener> AvPlayer::ListenerSnapshot() const {
+  std::scoped_lock lock(snapshot_mutex_);
+  return listener_.lock();
+}
+void AvPlayer::RefreshQueryMetadata() {
+  AVE_DCHECK(player_looper_->isCurrentThread());
+  QueryMetadata metadata;
+  if (source_) {
+    metadata.duration_status = source_->GetDuration(&metadata.duration_us);
+    const size_t count = source_->GetTrackCount();
+    metadata.tracks.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+      metadata.tracks.push_back(
+          CopyTrackMetadata(source_->GetTrackInfo(index)));
+    }
+  }
+  std::scoped_lock lock(snapshot_mutex_);
+  query_metadata_ = std::move(metadata);
+}
 
-  return 0;
+void AvPlayer::ClearQueryMetadata() {
+  std::scoped_lock lock(snapshot_mutex_);
+  query_metadata_ = {};
+}
+
+status_t AvPlayer::Init() {
+  std::scoped_lock lock(submission_mutex_);
+  if (closed_) {
+    return INVALID_OPERATION;
+  }
+  if (initialized_) {
+    return OK;
+  }
+  player_looper_->registerHandler(shared_from_this());
+  status_t err = player_looper_->start();
+  initialized_ = err == OK;
+  return err;
+}
+
+std::shared_ptr<Message> AvPlayer::Command(uint32_t what) {
+  auto msg = std::make_shared<Message>();
+  msg->setWhat(what);
+  return msg;
+}
+
+status_t AvPlayer::Submit(const std::shared_ptr<Message>& message) {
+  std::scoped_lock lock(submission_mutex_);
+  if (closed_ || !initialized_) {
+    return INVALID_OPERATION;
+  }
+  message->setHandler(shared_from_this());
+  return message->post();
 }
 
 status_t AvPlayer::SetDataSource(
     const char* url,
     const std::unordered_map<std::string, std::string>& headers) {
-  auto source = content_source_factory_->CreateContentSource(url, headers);
-  if (source == nullptr) {
-    return ave::UNKNOWN_ERROR;
+  if (!url || !*url) {
+    return BAD_VALUE;
   }
-  return SetDataSource(source);
+  auto msg = Command(kWhatSetDataSource);
+  msg->setString("url", url);
+  msg->setObject("headers", headers);
+  return Submit(msg);
 }
-
 status_t AvPlayer::SetDataSource(int fd, int64_t offset, int64_t length) {
-  auto source =
-      content_source_factory_->CreateContentSource(fd, offset, length);
-  if (source == nullptr) {
-    return ave::UNKNOWN_ERROR;
+  if (fd < 0 || offset < 0 || length < -1) {
+    return BAD_VALUE;
   }
-  return SetDataSource(source);
-}
-status_t AvPlayer::SetDataSource(std::shared_ptr<DataSource> data_source) {
-  auto source =
-      content_source_factory_->CreateContentSource(std::move(data_source));
-  if (source == nullptr) {
-    return ave::UNKNOWN_ERROR;
+  // Duplicate now: the application may close its descriptor after submission.
+  auto owned = std::make_shared<base::unique_fd>(dup(fd));
+  if (owned->get() < 0) {
+    return BAD_VALUE;
   }
-  return SetDataSource(source);
+  auto msg = Command(kWhatSetDataSource);
+  msg->setObject("fd", owned);
+  msg->setInt64("offset", offset);
+  msg->setInt64("length", length);
+  return Submit(msg);
 }
-
+status_t AvPlayer::SetDataSource(std::shared_ptr<DataSource> source) {
+  if (!source) {
+    return BAD_VALUE;
+  }
+  auto msg = Command(kWhatSetDataSource);
+  msg->setObject("data_source", source);
+  return Submit(msg);
+}
 status_t AvPlayer::SetDataSource(std::shared_ptr<ContentSource> source) {
-  auto msg = std::make_shared<Message>(kWhatSetDataSource, shared_from_this());
-  source->SetNotify(this);
-
-  msg->setObject(kContentSource, std::move(source));
-  msg->post();
-  return ave::OK;
+  if (!source) {
+    return BAD_VALUE;
+  }
+  auto msg = Command(kWhatSetDataSource);
+  msg->setObject(kContentSource, source);
+  return Submit(msg);
 }
-
-status_t AvPlayer::SetVideoRender(std::shared_ptr<VideoRender> video_render) {
-  auto msg = std::make_shared<Message>(kWhatSetVideoRender, shared_from_this());
-  msg->setObject(kVideoRender, std::move(video_render));
-  msg->post();
-  return ave::OK;
+status_t AvPlayer::SetVideoRender(std::shared_ptr<VideoRender> render) {
+  auto msg = Command(kWhatSetVideoRender);
+  msg->setObject(kVideoRender, render);
+  return Submit(msg);
 }
-
 status_t AvPlayer::Prepare() {
-  auto msg = std::make_shared<Message>(kWhatPrepare, shared_from_this());
-  msg->post();
-  return ave::OK;
+  return Submit(Command(kWhatPrepare));
 }
-
 status_t AvPlayer::Start() {
-  auto msg = std::make_shared<Message>(kWhatStart, shared_from_this());
-  msg->post();
-  return ave::OK;
+  return Submit(Command(kWhatStart));
 }
-
+status_t AvPlayer::Pause() {
+  return Submit(Command(kWhatPause));
+}
+status_t AvPlayer::Resume() {
+  return Start();
+}
 status_t AvPlayer::Stop() {
-  auto msg = std::make_shared<Message>(kWhatStop, shared_from_this());
-  msg->post();
-  return ave::OK;
+  return Submit(Command(kWhatStop));
 }
-
+status_t AvPlayer::Reset() {
+  return Submit(Command(kWhatReset));
+}
+status_t AvPlayer::SeekTo(int msec, SeekMode mode) {
+  if (msec < 0) {
+    return BAD_VALUE;
+  }
+  auto msg = Command(kWhatSeek);
+  msg->setInt64(kSeekToUs, msec * 1000LL);
+  msg->setInt32(kSeekMode, static_cast<int32_t>(mode));
+  return Submit(msg);
+}
 status_t AvPlayer::StopSync() {
-  AVE_LOG(LS_INFO) << "AvPlayer::StopSync: posting synchronous stop";
+  if (player_looper_->isCurrentThread()) {
+    return INVALID_OPERATION;
+  }
+  // Serialize with Release so the looper cannot exit while a waiter is pending.
+  std::scoped_lock release_lock(release_mutex_);
+  {
+    std::scoped_lock lock(submission_mutex_);
+    if (closed_ || !initialized_) {
+      return INVALID_OPERATION;
+    }
+  }
   auto msg = std::make_shared<Message>(kWhatStop, shared_from_this());
   std::shared_ptr<Message> response;
-  status_t err = msg->postAndWaitResponse(response);
-  AVE_LOG(LS_INFO) << "AvPlayer::StopSync: completed, err=" << err;
-  return err;
+  return msg->postAndWaitResponse(response);
 }
-
 void AvPlayer::Release() {
-  state_ = State::kEnd;
-  // Stop and join the player looper thread from the caller's (external) thread.
-  // This ensures ~AvPlayer() runs on the caller's thread rather than on the
-  // looper thread itself, preventing a self-join deadlock in
-  // player_looper_->stop().
-  AVE_LOG(LS_INFO) << "AvPlayer::Release: stopping player looper";
-  player_looper_->unregisterHandler(id());
-  player_looper_->stop();  // blocks until looper thread fully exits
-  AVE_LOG(LS_INFO) << "AvPlayer::Release: looper stopped";
-}
-
-status_t AvPlayer::Pause() {
-  auto msg = std::make_shared<Message>(kWhatPause, shared_from_this());
-  msg->post();
-  return ave::OK;
-}
-
-status_t AvPlayer::Resume() {
-  auto msg = std::make_shared<Message>(kWhatResume, shared_from_this());
-  msg->post();
-  return ave::OK;
-}
-
-status_t AvPlayer::SeekTo(int msec, SeekMode seekMode) {
-  auto msg = std::make_shared<Message>(kWhatSeek, shared_from_this());
-  msg->setInt64(kSeekToUs, msec * 1000LL);
-  msg->setInt32(kSeekMode, static_cast<int32_t>(seekMode));
-  msg->post();
-  return ave::OK;
-}
-
-status_t AvPlayer::Reset() {
-  auto msg = std::make_shared<Message>(kWhatReset, shared_from_this());
-  msg->post(0);
-  return ave::OK;
+  // Listener callbacks run on the Player Looper. Synchronous release from
+  // that context is unsupported; callers must hand off to an external owner.
+  if (player_looper_->isCurrentThread()) {
+    AVE_LOG(LS_ERROR) << "Release must be called from an external thread";
+    return;
+  }
+  std::scoped_lock release_lock(release_mutex_);
+  {
+    std::scoped_lock lock(submission_mutex_);
+    if (released_) {
+      return;
+    }
+    closed_ = true;
+  }
+  if (initialized_) {
+    auto msg = std::make_shared<Message>(kWhatReset, shared_from_this());
+    std::shared_ptr<Message> response;
+    msg->postAndWaitResponse(response);
+    player_looper_->stop();
+    player_looper_->unregisterHandler(id());
+  }
+  callback_runner_.reset();
+  released_ = true;
 }
 
 status_t AvPlayer::GetDuration(int* msec) {
   if (!msec) {
-    return ave::BAD_VALUE;
+    return BAD_VALUE;
   }
-  if (!source_) {
-    return ave::INVALID_OPERATION;
+  std::scoped_lock lock(snapshot_mutex_);
+  if (query_metadata_.duration_status != OK) {
+    return query_metadata_.duration_status;
   }
-  int64_t duration_us = 0;
-  status_t err = source_->GetDuration(&duration_us);
-  if (err != ave::OK) {
-    return err;
-  }
-  *msec = static_cast<int>(duration_us / 1000);
-  return ave::OK;
+  *msec = static_cast<int>(query_metadata_.duration_us / 1000);
+  return OK;
 }
 
 status_t AvPlayer::GetCurrentPosition(int* msec) {
@@ -234,7 +306,7 @@ status_t AvPlayer::GetCurrentPosition(int* msec) {
 }
 
 bool AvPlayer::IsPlaying() const {
-  return state_ == State::kStarted;
+  return GetState() == State::kPlaying;
 }
 
 int AvPlayer::GetVideoWidth() const {
@@ -270,25 +342,47 @@ status_t AvPlayer::SetVolume(float left_volume, float right_volume) {
 }
 
 size_t AvPlayer::GetTrackCount() const {
-  if (!source_) {
-    return 0;
-  }
-  return source_->GetTrackCount();
+  std::scoped_lock lock(snapshot_mutex_);
+  return query_metadata_.tracks.size();
 }
 
-std::shared_ptr<ave::media::MediaMeta> AvPlayer::GetTrackInfo(
-    size_t index) const {
-  if (!source_) {
+std::shared_ptr<MediaMeta> AvPlayer::GetTrackInfo(size_t index) const {
+  std::scoped_lock lock(snapshot_mutex_);
+  if (index >= query_metadata_.tracks.size()) {
     return nullptr;
   }
-  return source_->GetTrackInfo(index);
+  // The public interface returns mutable metadata: never expose the cache.
+  return CopyTrackMetadata(query_metadata_.tracks[index]);
 }
 
 status_t AvPlayer::SelectTrack(size_t index, bool select) {
-  if (!source_) {
-    return ave::INVALID_OPERATION;
+  if (index > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
+    return BAD_VALUE;
   }
-  return source_->SelectTrack(index, select);
+  if (player_looper_->isCurrentThread()) {
+    return INVALID_OPERATION;
+  }
+  auto message = Command(kWhatSelectTrack);
+  message->setInt64("track_index", static_cast<int64_t>(index));
+  message->setInt32("select", select);
+  std::scoped_lock release_lock(release_mutex_);
+  {
+    std::scoped_lock lock(submission_mutex_);
+    if (closed_ || !initialized_) {
+      return INVALID_OPERATION;
+    }
+    message->setHandler(shared_from_this());
+  }
+  std::shared_ptr<Message> response;
+  const status_t err = message->postAndWaitResponse(response);
+  if (err != OK) {
+    return err;
+  }
+  status_t result = INVALID_OPERATION;
+  if (!response || !response->findInt32(kError, &result)) {
+    return UNKNOWN_ERROR;
+  }
+  return result;
 }
 
 ///////////////////////////////////////////
@@ -301,6 +395,9 @@ void AvPlayer::PerformSetVideoRender(
     video_render_sink_ = nullptr;
     if (video_decoder_) {
       video_decoder_->SetVideoRender(nullptr);
+    }
+    if (video_render_) {
+      video_render_->SetSink(nullptr);
     }
     return;
   }
@@ -318,7 +415,7 @@ void AvPlayer::PerformSetVideoRender(
 }
 
 void AvPlayer::PostScanSources() {
-  if (state_ != State::kStarted && state_ != State::kPaused) {
+  if (CurrentState() != State::kStarted && CurrentState() != State::kPaused) {
     return;
   }
   if (scan_sources_pending_) {
@@ -328,6 +425,17 @@ void AvPlayer::PostScanSources() {
   msg->setInt32(kGeneration, scan_sources_generation_);
   msg->post();
   scan_sources_pending_ = true;
+}
+
+std::shared_ptr<AVPDecoderBase> AvPlayer::CreateSessionDecoder(
+    bool audio,
+    const std::shared_ptr<Message>& notify,
+    const std::shared_ptr<AVPRender>& render,
+    const std::shared_ptr<MediaMeta>& format,
+    AVPDecoderFactory::DecoderType type) {
+  return AVPDecoderFactory::CreateDecoder(
+      codec_factory_, notify, source_, render, format,
+      audio ? nullptr : video_render_sink_, type);
 }
 
 status_t AvPlayer::InstantiateDecoder(
@@ -368,6 +476,8 @@ status_t AvPlayer::InstantiateDecoder(
   if (audio) {
     auto notify =
         std::make_shared<Message>(kWhatAudioNotify, shared_from_this());
+    notify->setInt64("session", session_);
+    notify->setInt64("stream_generation", stream_generation_);
     audio_render_ = std::make_shared<AVPAudioRender>(task_runner_factory_.get(),
                                                      sync_controller_.get(),
                                                      audio_device_, true);
@@ -387,19 +497,19 @@ status_t AvPlayer::InstantiateDecoder(
       }
     }
 
-    decoder = AVPDecoderFactory::CreateDecoder(codec_factory_, notify, source_,
-                                               audio_render_, format, nullptr,
-                                               decoder_type);
+    decoder =
+        CreateSessionDecoder(true, notify, audio_render_, format, decoder_type);
   } else {
     auto notify =
         std::make_shared<Message>(kWhatVideoNotify, shared_from_this());
+    notify->setInt64("session", session_);
+    notify->setInt64("stream_generation", stream_generation_);
     video_render_ = std::make_shared<AVPVideoRender>(task_runner_factory_.get(),
                                                      sync_controller_.get());
     video_render_->SetSink(video_render_sink_);
     video_render_->SetSyncEnabled(sync_enabled_);
-    decoder = AVPDecoderFactory::CreateDecoder(codec_factory_, notify, source_,
-                                               video_render_, format,
-                                               video_render_sink_);
+    decoder = CreateSessionDecoder(false, notify, video_render_, format,
+                                   AVPDecoderFactory::DECODER_NORMAL);
   }
 
   if (decoder == nullptr) {
@@ -450,6 +560,16 @@ status_t AvPlayer::InstantiateDecoder(
 
   AVE_LOG(LS_INFO) << "InstantiateDecoder: starting decoder...";
   decoder->Start();
+  if (CurrentState() != State::kPlaying || paused_for_buffering_ ||
+      active_seek_) {
+    decoder->PauseAsync();
+    if (audio && audio_render_) {
+      audio_render_->Pause();
+    }
+    if (!audio && video_render_) {
+      video_render_->Pause();
+    }
+  }
 
   AVE_LOG(LS_INFO) << "InstantiateDecoder: decoder started for " << mime;
   return ave::OK;
@@ -525,39 +645,15 @@ bool AvPlayer::ShouldUsePassthrough(
 
 ///////////////////////////////////////////
 
-void AvPlayer::OnStart(int64_t start_us, SeekMode seek_mode) {
-  if (state_ < State::kPrepared) {
-    AVE_LOG(LS_INFO)
-        << "OnStart: called before prepared, will start after prepared";
-    pending_start_with_prepare_async_ = true;
-    return;
-  }
-  AVE_LOG(LS_INFO) << "OnStart: start_us=" << start_us
-                   << ", seek_mode=" << seek_mode;
+void AvPlayer::OnStart() {
   if (!source_started_) {
-    AVE_LOG(LS_INFO) << "OnStart: starting source";
     source_->Start();
     source_started_ = true;
   }
-
-  if (state_ == State::kPlaybackCompleted) {
-    PerformSeek(0, SeekMode::SEEK_PREVIOUS_SYNC);
-  }
-  state_ = State::kStarted;
-
   audio_eos_ = false;
   video_eos_ = false;
-  if (state_ == State::kPlaybackCompleted) {
-    PerformSeek(0, SeekMode::SEEK_PREVIOUS_SYNC);
-  }
-  state_ = State::kStarted;
-
-  // Create sync controller if needed
-  if (!sync_controller_) {
-    sync_controller_ = std::make_shared<AVSyncControllerImpl>();
-  } else {
-    sync_controller_->SetClockType(IAVSyncController::ClockType::kAudio);
-  }
+  output_paused_ = false;
+  sync_controller_->SetClockType(IAVSyncController::ClockType::kAudio);
 
   // Instantiate decoders immediately based on current track info (NuPlayer
   // style)
@@ -571,14 +667,17 @@ void AvPlayer::OnStart(int64_t start_us, SeekMode seek_mode) {
                    << ", video_render_sink=" << video_render_sink_.get()
                    << ", audio_device=" << audio_device_.get();
 
+  if (!has_audio) {
+    sync_controller_->SetClockType(IAVSyncController::ClockType::kSystem);
+    sync_controller_->UpdateAnchor(0, base::TimeMicros(), 0);
+  }
+
   if (!has_audio && !has_video) {
     AVE_LOG(LS_ERROR) << "OnStart: no metadata for either audio or video";
-    source_->Stop();
-    source_started_ = false;
-    auto listener = listener_.lock();
-    if (listener) {
-      listener->OnError(ave::UNKNOWN_ERROR);
-    }
+    auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
+    fail->setInt64("session", session_);
+    fail->setInt32(kError, UNKNOWN_ERROR);
+    fail->post();
     return;
   }
 
@@ -596,6 +695,13 @@ void AvPlayer::OnStart(int64_t start_us, SeekMode seek_mode) {
         video_render_ = nullptr;
       }
       audio_only_ = true;
+      if (!has_audio) {
+        auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
+        fail->setInt64("session", session_);
+        fail->setInt32(kError, err);
+        fail->post();
+        return;
+      }
     }
   } else if (has_video) {
     AVE_LOG(LS_WARNING)
@@ -606,7 +712,14 @@ void AvPlayer::OnStart(int64_t start_us, SeekMode seek_mode) {
 
   if (has_audio && audio_decoder_ == nullptr && audio_device_ != nullptr) {
     AVE_LOG(LS_INFO) << "OnStart: instantiating audio decoder";
-    InstantiateDecoder(true /* audio */, audio_decoder_);
+    const status_t err = InstantiateDecoder(true /* audio */, audio_decoder_);
+    if (err != OK && err != WOULD_BLOCK) {
+      auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
+      fail->setInt64("session", session_);
+      fail->setInt32(kError, err);
+      fail->post();
+      return;
+    }
   } else if (has_audio) {
     AVE_LOG(LS_WARNING)
         << "OnStart: has audio but skip decoder: audio_decoder_="
@@ -625,431 +738,193 @@ void AvPlayer::OnStart(int64_t start_us, SeekMode seek_mode) {
     video_render_->Start();
   }
 
-  // Apply initial seek if requested
-  if (start_us > 0) {
-    PerformSeek(start_us, seek_mode);
-  }
-
-  // TODO(youfa): dynamic duration
-  // Schedule duration polling if needed
-  // if (source_->HasDynamicDuration()) {
-  //  SchedulePollDuration();
-  //}
-
   // In case tracks/sinks appear later, keep scanning
   PostScanSources();
   AVE_LOG(LS_INFO) << "OnStart: complete";
 }
 
-void AvPlayer::OnStop() {
-  AVE_LOG(LS_INFO) << "OnStop: state_=" << static_cast<int>(state_);
-  if (state_ == State::kStopped || state_ == State::kIdle) {
-    AVE_LOG(LS_INFO) << "OnStop: already stopped, nothing to do";
-    return;
-  }
-  state_ = State::kStopped;
-
-  // Stop renders FIRST so they reject any frames produced by decoders
-  // during their (potentially slow) shutdown sequence.
-  if (audio_render_) {
-    AVE_LOG(LS_INFO) << "OnStop: stopping audio render";
-    audio_render_->Stop();
-  }
-  if (video_render_) {
-    AVE_LOG(LS_INFO) << "OnStop: stopping video render";
-    video_render_->Stop();
-  }
-  AVE_LOG(LS_INFO) << "OnStop: renders stopped";
-
-  // Stop the source so it stops feeding new data.
-  if (source_) {
-    AVE_LOG(LS_INFO) << "OnStop: stopping source";
-    source_->Stop();
-  }
-
-  // Shutdown decoders synchronously: ShutdownSync() blocks until OnShutdown()
-  // completes on the decoder's looper thread — meaning the codec has been
-  // stopped and decoder_ is reset — before audio_decoder_.reset() triggers
-  // ~AVPDecoder(). This prevents the race where both ~AVPDecoder() and
-  // OnShutdown() simultaneously call codec->Stop()/Release().
-  if (audio_decoder_) {
-    AVE_LOG(LS_INFO) << "OnStop: shutting down audio decoder (sync)";
-    audio_decoder_->ShutdownSync();
-    audio_decoder_.reset();
-    AVE_LOG(LS_INFO) << "OnStop: audio decoder destroyed";
-  }
-  if (video_decoder_) {
-    AVE_LOG(LS_INFO) << "OnStop: shutting down video decoder (sync)";
-    video_decoder_->ShutdownSync();
-    video_decoder_.reset();
-    AVE_LOG(LS_INFO) << "OnStop: video decoder destroyed";
-  }
-  AVE_LOG(LS_INFO) << "OnStop: complete";
-}
-
 void AvPlayer::OnPause() {
-  if (state_ != State::kStarted) {
-    return;
-  }
-  state_ = State::kPaused;
-
-  if (source_) {
+  if (source_ && !active_seek_) {
     source_->Pause();
-  } else {
-    AVE_LOG(LS_WARNING) << "pause called when source is gone or not set";
   }
-
-  if (sync_controller_) {
-    sync_controller_->Pause();
-  }
-
-  if (audio_decoder_) {
-    audio_decoder_->Pause();
-  }
-  if (video_decoder_) {
-    video_decoder_->Pause();
-  }
-  if (audio_render_) {
-    audio_render_->Pause();
-  }
-  if (video_render_) {
-    video_render_->Pause();
-  }
+  UpdateOutput(false);
 }
-
 void AvPlayer::OnResume() {
-  if (state_ != State::kPaused) {
-    return;
-  }
-  state_ = State::kStarted;
-  if (source_) {
+  if (source_ && !active_seek_) {
     source_->Resume();
   }
-  if (sync_controller_) {
-    sync_controller_->Resume();
-  }
-  if (audio_decoder_) {
-    audio_decoder_->Resume();
-  }
-  if (video_decoder_) {
-    video_decoder_->Resume();
-  }
-  if (audio_render_) {
-    audio_render_->Resume();
-  }
-  if (video_render_) {
-    video_render_->Resume();
-  }
+  UpdateOutput(true);
 }
 
-void AvPlayer::OnSeek(int64_t seek_to_us, SeekMode seek_mode) {
-  if (sync_controller_) {
-    sync_controller_->SetClockType(IAVSyncController::ClockType::kAudio);
+void AvPlayer::UpdateOutput(bool playing) {
+  const bool pause =
+      !playing || paused_for_buffering_ || active_seek_.has_value();
+  if (pause == output_paused_) {
+    return;
   }
-  if (source_) {
-    PerformSeek(seek_to_us, seek_mode);
-  }
-  if (audio_decoder_) {
-    audio_decoder_->Flush();
-  }
-  if (video_decoder_) {
-    video_decoder_->Flush();
-  }
-  if (audio_render_) {
-    audio_render_->Flush();
-  }
-  if (video_render_) {
-    video_render_->Flush();
-  }
-}
-
-void AvPlayer::PerformReset() {
-  // If still playing, stop renders and decoders first so the reset is clean.
-  if (state_ == State::kStarted || state_ == State::kPaused) {
-    if (audio_render_) {
-      audio_render_->Stop();
-    }
-    if (video_render_) {
-      video_render_->Stop();
+  output_paused_ = pause;
+  // Decoder Pause must be asynchronous: a decoder can be blocked on a full
+  // renderer queue. Renderer pause cannot be followed by a synchronous wait.
+  if (pause) {
+    if (sync_controller_) {
+      sync_controller_->Pause();
     }
     if (audio_decoder_) {
-      audio_decoder_->Shutdown();
-      audio_decoder_.reset();
+      audio_decoder_->PauseAsync();
     }
     if (video_decoder_) {
-      video_decoder_->Shutdown();
-      video_decoder_.reset();
+      video_decoder_->PauseAsync();
+    }
+    if (audio_render_) {
+      audio_render_->Pause();
+    }
+    if (video_render_) {
+      video_render_->Pause();
+    }
+  } else {
+    if (sync_controller_) {
+      sync_controller_->Resume();
+    }
+    if (audio_render_) {
+      audio_render_->Resume();
+    }
+    if (video_render_) {
+      video_render_->Resume();
+    }
+    if (audio_decoder_) {
+      audio_decoder_->Resume();
+    }
+    if (video_decoder_) {
+      video_decoder_->Resume();
     }
   }
-  state_ = State::kIdle;
-
-  resetting_ = false;
-  source_.reset();
 }
 
-void AvPlayer::ProcessDeferredActions() {
-  while (!deferred_actions_.empty()) {
-    // We won't execute any deferred actions until we're no longer in
-    // an intermediate state, i.e. one more more decoders are currently
-    // flushing or shutting down.
-    if (flushing_audio_ != NONE || flushing_video_ != NONE) {
-      // We're currently flushing, postpone the actions until that's completed.
-      AVE_LOG(LS_DEBUG) << "postponing action flushing_audio="
-                        << flushing_audio_
-                        << ", flushing_video=" << flushing_video_;
-      break;
-    }
-
-    auto action = deferred_actions_.front();
-    deferred_actions_.erase(deferred_actions_.begin());
-    action->Execute(this);
+void AvPlayer::PerformDecoderFlush() {
+  if (audio_decoder_) {
+    FlushDecoder(true);
   }
-}
-
-void AvPlayer::PerformSeek(int64_t seek_time_us, SeekMode seek_mode) {
-  AVE_LOG(LS_VERBOSE) << "performSeek seek_time_us=" << seek_time_us
-                      << " us, mode=" << seek_mode;
-
-  if (source_ == nullptr) {
-    AVE_LOG(LS_ERROR) << "source is null during seek";
-    return;
-  }
-
-  previous_seek_time_us_ = seek_time_us;
-  source_->SeekTo(seek_time_us, seek_mode);
-}
-
-void AvPlayer::PerformDecoderFlush(FlushCommand audio, FlushCommand video) {
-  AVE_LOG(LS_DEBUG) << "performDecoderFlush audio=" << audio
-                    << ", video=" << video;
-
-  if ((audio == FLUSH_CMD_NONE || audio_decoder_ == nullptr) &&
-      (video == FLUSH_CMD_NONE || video_decoder_ == nullptr)) {
-    return;
-  }
-
-  if (audio != FLUSH_CMD_NONE && audio_decoder_ != nullptr) {
-    FlushDecoder(true /* audio */, (audio == FLUSH_CMD_SHUTDOWN));
-  }
-
-  if (video != FLUSH_CMD_NONE && video_decoder_ != nullptr) {
-    FlushDecoder(false /* audio */, (video == FLUSH_CMD_SHUTDOWN));
-  }
-}
-
-void AvPlayer::PerformScanSources() {
-  AVE_LOG(LS_DEBUG) << "performScanSources";
-
-  if (state_ < State::kStarted) {
-    return;
-  }
-
-  if (audio_decoder_ == nullptr || video_decoder_ == nullptr) {
-    PostScanSources();
-  }
-}
-
-void AvPlayer::PerformResumeDecoders(bool need_notify) {
-  if (need_notify) {
-    resume_pending_ = true;
-    if (video_decoder_ == nullptr) {
-      // if audio-only, we can notify seek complete now
-      FinishResume();
-    }
-  }
-
-  if (video_decoder_ != nullptr) {
-    // TODO: Implement signalResume in AVPDecoder
-    // video_decoder_->signalResume(need_notify);
-  }
-
-  if (audio_decoder_ != nullptr) {
-    // TODO: Implement signalResume in AVPDecoder
-    // audio_decoder_->signalResume(false /* need_notify */);
-  }
-}
-
-void AvPlayer::FinishResume() {
-  if (resume_pending_) {
-    resume_pending_ = false;
-    NotifyDriverSeekComplete();
+  if (video_decoder_) {
+    FlushDecoder(false);
   }
 }
 
 void AvPlayer::NotifyDriverSeekComplete() {
-  auto listener = listener_.lock();
+  auto listener = ListenerSnapshot();
   if (listener) {
     listener->OnSeekComplete();
   }
 }
 
-void AvPlayer::HandleFlushComplete(bool audio, bool is_decoder) {
-  // We wait for both the decoder flush and the renderer flush to complete
-  // before entering either the FLUSHED or the SHUTTING_DOWN_DECODER state.
-  flush_complete_[audio][is_decoder] = true;
-
-  if (!flush_complete_[audio][!is_decoder]) {
-    return;
-  }
-
-  FlushStatus* state = audio ? &flushing_audio_ : &flushing_video_;
-  switch (*state) {
-    case FLUSHING_DECODER:
-      *state = FLUSHED;
-      break;
-    case FLUSHING_DECODER_SHUTDOWN:
-      *state = SHUTTING_DOWN_DECODER;
-      AVE_LOG(LS_DEBUG) << "initiating " << (audio ? "audio" : "video")
-                        << " decoder shutdown";
-      // TODO: Implement initiateShutdown in AVPDecoder
-      // getDecoder(audio)->initiateShutdown();
-      break;
-    default:
-      // decoder flush completes only occur in a flushing state.
-      AVE_CHECK(!is_decoder) << "decoder flush in invalid state " << *state;
-      break;
+void AvPlayer::HandleFlushComplete(bool audio) {
+  auto& progress = audio ? flushing_audio_ : flushing_video_;
+  if (progress == FLUSHING_DECODER) {
+    progress = FLUSHED;
   }
 }
 
 void AvPlayer::FinishFlushIfPossible() {
-  if (flushing_audio_ != NONE && flushing_audio_ != FLUSHED &&
-      flushing_audio_ != SHUT_DOWN) {
+  if ((flushing_audio_ != NONE && flushing_audio_ != FLUSHED) ||
+      (flushing_video_ != NONE && flushing_video_ != FLUSHED)) {
     return;
   }
-
-  if (flushing_video_ != NONE && flushing_video_ != FLUSHED &&
-      flushing_video_ != SHUT_DOWN) {
-    return;
-  }
-
-  AVE_LOG(LS_DEBUG) << "both audio and video are flushed now.";
-
-  flushing_audio_ = NONE;
-  flushing_video_ = NONE;
-
-  ClearFlushComplete();
-
-  ProcessDeferredActions();
+  flushing_audio_ = flushing_video_ = NONE;
+  ContinueSeek();
 }
 
-void AvPlayer::ClearFlushComplete() {
-  for (auto& i : flush_complete_) {
-    for (auto& j : i) {
-      j = false;
-    }
-  }
-}
-
-void AvPlayer::FlushDecoder(bool audio, bool need_shutdown) {
-  AVE_LOG(LS_DEBUG) << "flushDecoder " << (audio ? "audio" : "video")
-                    << " needShutdown=" << need_shutdown;
-
+void AvPlayer::FlushDecoder(bool audio) {
   auto& decoder = audio ? audio_decoder_ : video_decoder_;
-  if (decoder == nullptr) {
-    AVE_LOG(LS_INFO) << "flushDecoder " << (audio ? "audio" : "video")
-                     << " without decoder present";
+  if (!decoder) {
     return;
   }
-
-  // Make sure we don't continue to scan sources until we finish flushing.
   ++scan_sources_generation_;
-  if (scan_sources_pending_) {
-    scan_sources_pending_ = false;
-  }
-
-  // TODO: Implement signalFlush in AVPDecoder
-  // decoder->signalFlush();
-
-  FlushStatus new_status =
-      need_shutdown ? FLUSHING_DECODER_SHUTDOWN : FLUSHING_DECODER;
-
-  flush_complete_[audio][false /* isDecoder */] =
-      true;  // Renderer flush is immediate
-  flush_complete_[audio][true /* isDecoder */] = false;
-
-  if (audio) {
-    AVE_CHECK(flushing_audio_ == NONE)
-        << "audio flushDecoder() is called in state " << flushing_audio_;
-    flushing_audio_ = new_status;
-  } else {
-    AVE_CHECK(flushing_video_ == NONE)
-        << "video flushDecoder() is called in state " << flushing_video_;
-    flushing_video_ = new_status;
-  }
+  scan_sources_pending_ = false;
+  (audio ? flushing_audio_ : flushing_video_) = FLUSHING_DECODER;
+  decoder->Flush();
 }
 
-void AvPlayer::CancelPollDuration() {
-  ++poll_duration_generation_;
-}
+class AvPlayer::SourceNotify : public ContentSource::Notify {
+ public:
+  explicit SourceNotify(std::shared_ptr<Message> prototype)
+      : prototype_(std::move(prototype)) {}
+  void OnPrepared(status_t err) override;
+  void OnFlagsChanged(int32_t flags) override;
+  void OnVideoSizeChanged(std::shared_ptr<MediaMeta>& format) override;
+  void OnSeekComplete() override;
+  void OnBufferingStart() override;
+  void OnBufferingUpdate(int percent) override;
+  void OnBufferingEnd() override;
+  void OnCompletion() override;
+  void OnError(status_t error) override;
+  void OnFetchData(MediaType type) override;
 
-void AvPlayer::SchedulePollDuration() {
-  // TODO: Implement duration polling if needed
-  AVE_LOG(LS_DEBUG) << "schedulePollDuration";
-}
+ private:
+  const std::shared_ptr<Message> prototype_;
+};
 
 /********************* ContentSource::Notify Start *********************/
-void AvPlayer::OnPrepared(status_t err) {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnPrepared(status_t err) {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourcePrepared);
   msg->setInt32(kError, err);
   msg->post();
 }
 
-void AvPlayer::OnFlagsChanged(int32_t flags) {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnFlagsChanged(int32_t flags) {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceFlagsChanged);
   msg->setInt32(kFlags, flags);
   msg->post();
 }
 
-void AvPlayer::OnVideoSizeChanged(std::shared_ptr<MediaMeta>& format) {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnVideoSizeChanged(
+    std::shared_ptr<MediaMeta>& format) {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceVideoSizeChanged);
   msg->setObject(kMediaMeta, format);
   msg->post();
 }
 
-void AvPlayer::OnSeekComplete() {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnSeekComplete() {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceSeekComplete);
   msg->post();
 }
 
-void AvPlayer::OnBufferingStart() {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnBufferingStart() {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceBufferingStart);
   msg->post();
 }
 
-void AvPlayer::OnBufferingUpdate(int percent) {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnBufferingUpdate(int percent) {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceBufferingUpdate);
   msg->setInt32(kPercent, percent);
   msg->post();
 }
 
-void AvPlayer::OnBufferingEnd() {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnBufferingEnd() {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceBufferingEnd);
   msg->post();
 }
 
-void AvPlayer::OnCompletion() {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnCompletion() {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceCompletion);
   msg->post();
 }
 
-void AvPlayer::OnError(status_t error) {
-  state_ = State::kError;
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnError(status_t error) {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceError);
   msg->setInt32(kError, error);
   msg->post();
 }
 
-void AvPlayer::OnFetchData(MediaType stream_type) {
-  auto msg = std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+void AvPlayer::SourceNotify::OnFetchData(MediaType stream_type) {
+  auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceFetchData);
   msg->setInt32(kMediaType, static_cast<int32_t>(stream_type));
   msg->post();
@@ -1057,43 +932,340 @@ void AvPlayer::OnFetchData(MediaType stream_type) {
 
 /********************* ContentSource::Notify End *********************/
 
+bool AvPlayer::Dispatch(lifecycle::Event event) {
+  AVE_DCHECK(player_looper_->isCurrentThread());
+  transition_action_.reset();
+  const bool handled = fsm_.Process(event);
+  public_state_.store(fsm_.Current());
+  if (transition_action_) {
+    const auto action = *transition_action_;
+    transition_action_.reset();
+    Act(action);
+  }
+  return handled;
+}
+
+void AvPlayer::Act(lifecycle::Action action) {
+  using lifecycle::Action;
+  switch (action) {
+    case Action::kSetSource: {
+      if (source_) {
+        if (auto listener = ListenerSnapshot()) {
+          listener->OnDataSourceSet(INVALID_OPERATION);
+        }
+        break;
+      }
+      std::shared_ptr<ContentSource> source;
+      std::shared_ptr<DataSource> data;
+      std::shared_ptr<base::unique_fd> fd;
+      std::string url;
+      if (command_->findObject(kContentSource, source)) {
+        source_ = source;
+      } else if (content_source_factory_) {
+        if (command_->findString("url", url)) {
+          std::unordered_map<std::string, std::string> headers;
+          command_->findObject("headers", headers);
+          source_ = content_source_factory_->CreateContentSource(url.c_str(),
+                                                                 headers);
+        } else if (command_->findObject("fd", fd)) {
+          int64_t offset = 0, length = 0;
+          command_->findInt64("offset", &offset);
+          command_->findInt64("length", &length);
+          source_ = content_source_factory_->CreateContentSource(
+              fd->get(), offset, length);
+        } else if (command_->findObject("data_source", data)) {
+          source_ = content_source_factory_->CreateContentSource(data);
+        }
+      }
+      ClearQueryMetadata();
+      if (auto listener = ListenerSnapshot()) {
+        listener->OnDataSourceSet(source_ ? OK : UNKNOWN_ERROR);
+      }
+      break;
+    }
+    case Action::kPrepare:
+      BeginPrepare();
+      break;
+    case Action::kPrepared:
+      if (pending_start_with_prepare_async_) {
+        auto start = std::make_shared<Message>(kWhatStart, shared_from_this());
+        start->setInt64("session", session_);
+        start->setInt32("auto_start", 1);
+        start->post();
+      }
+      break;
+    case Action::kRememberStart:
+      pending_start_with_prepare_async_ = true;
+      break;
+    case Action::kCancelStart:
+      pending_start_with_prepare_async_ = false;
+      break;
+    case Action::kStart:
+      pending_start_with_prepare_async_ = false;
+      if (!source_started_) {
+        OnStart();
+        UpdateOutput(true);
+      } else {
+        OnResume();
+      }
+      break;
+    case Action::kResume:
+      OnResume();
+      break;
+    case Action::kRestart:
+      BeginSeek(0, SEEK_PREVIOUS_SYNC, false);
+      break;
+    case Action::kPause:
+      OnPause();
+      break;
+    case Action::kSeek: {
+      int64_t time = 0;
+      int32_t mode = 0;
+      command_->findInt64(kSeekToUs, &time);
+      command_->findInt32(kSeekMode, &mode);
+      if (!source_started_) {
+        OnStart();
+      }
+      BeginSeek(time, static_cast<SeekMode>(mode));
+      break;
+    }
+    case Action::kComplete:
+      if (auto listener = ListenerSnapshot()) {
+        listener->OnCompletion();
+      }
+      break;
+    case Action::kFailure: {
+      pending_start_with_prepare_async_ = false;
+      status_t error = UNKNOWN_ERROR;
+      command_->findInt32(kError, &error);
+      BeginCleanup();
+      if (auto listener = ListenerSnapshot()) {
+        listener->OnError(error);
+      }
+      break;
+    }
+    case Action::kStop:
+    case Action::kReset:
+      BeginCleanup();
+      break;
+    case Action::kResetDone:
+      if (source_) {
+        auto retired_source = std::move(source_);
+        callback_runner_->PostTask([retired_source] {});
+      }
+      ClearQueryMetadata();
+      video_width_ = 0;
+      video_height_ = 0;
+      break;
+  }
+}
+
+void AvPlayer::BeginPrepare() {
+  ClearQueryMetadata();
+  ++session_;
+  audio_only_ = configured_audio_only_;
+  stream_generation_ = 0;
+  pending_start_with_prepare_async_ = false;
+  paused_for_buffering_ = false;
+  auto notify =
+      std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+  notify->setInt64("session", session_);
+  source_notify_ = std::make_shared<SourceNotify>(notify);
+  auto source = source_;
+  auto proxy = source_notify_;
+  callback_runner_->PostTask([source, proxy] {
+    source->SetNotify(proxy);
+    source->Prepare();
+  });
+}
+
+void AvPlayer::BeginCleanup() {
+  pending_start_with_prepare_async_ = false;
+  if (cleanup_active_) {
+    return;
+  }
+  cleanup_active_ = true;
+  ClearQueryMetadata();
+  ++scan_sources_generation_;
+  scan_sources_pending_ = false;
+  ++seek_generation_;
+  active_seek_.reset();
+  pending_seek_.reset();
+  source_seek_pending_ = false;
+  paused_for_buffering_ = false;
+  output_paused_ = true;
+  if (source_) {
+    auto source = source_;
+    callback_runner_->PostTask([source] { source->Stop(); });
+  }
+  if (audio_render_) {
+    audio_render_->Stop();
+  }
+  if (video_render_) {
+    video_render_->Stop();
+  }
+  flushing_audio_ = audio_decoder_ ? SHUTTING_DOWN_DECODER : SHUT_DOWN;
+  flushing_video_ = video_decoder_ ? SHUTTING_DOWN_DECODER : SHUT_DOWN;
+  if (audio_decoder_) {
+    audio_decoder_->Shutdown();
+  }
+  if (video_decoder_) {
+    video_decoder_->Shutdown();
+  }
+  FinishCleanup();
+}
+
+void AvPlayer::FinishCleanup() {
+  if (!cleanup_active_ || cleanup_finishing_ || flushing_audio_ != SHUT_DOWN ||
+      flushing_video_ != SHUT_DOWN) {
+    return;
+  }
+  cleanup_finishing_ = true;
+  auto done = std::make_shared<Message>(kWhatCleanupDone, shared_from_this());
+  done->setInt64("session", session_);
+  auto audio = audio_decoder_;
+  auto video = video_decoder_;
+  auto audio_render = audio_render_;
+  auto video_render = video_render_;
+  callback_runner_->PostTask([audio, video, audio_render, video_render, done] {
+    // ShutdownComplete follows OnShutdown. Joining here ensures the last
+    // dispatch stack and all queued codec callbacks have also finished.
+    if (audio) {
+      audio->Join();
+    }
+    if (video) {
+      video->Join();
+    }
+    if (audio_render) {
+      audio_render->Shutdown();
+    }
+    if (video_render) {
+      video_render->Shutdown();
+    }
+    done->post();
+  });
+}
+
+void AvPlayer::ReplyToWaiters() {
+  for (const auto& reply : stop_waiters_) {
+    std::make_shared<Message>()->postReply(reply);
+  }
+  stop_waiters_.clear();
+}
+
+void AvPlayer::BeginSeek(int64_t time_us, SeekMode mode, bool notify) {
+  pending_seek_ =
+      SeekRequest{.time_us = time_us, .mode = mode, .notify = notify};
+  if (active_seek_) {
+    return;
+  }
+  active_seek_ = pending_seek_;
+  pending_seek_.reset();
+  ++seek_generation_;
+  ++stream_generation_;
+  source_->Pause();
+  UpdateOutput(false);
+  // Stop rejects frames and unblocks audio producers before the decoder
+  // reaches its Flush message. Keep the renderer objects for resumption.
+  if (audio_render_) {
+    audio_render_->Stop();
+  }
+  if (video_render_) {
+    video_render_->Stop();
+  }
+  PerformDecoderFlush();
+  ContinueSeek();
+}
+
+void AvPlayer::ContinueSeek() {
+  if (!active_seek_ || source_seek_pending_ || cleanup_active_ ||
+      flushing_audio_ != NONE || flushing_video_ != NONE) {
+    return;
+  }
+  source_seek_pending_ = true;
+  auto done =
+      std::make_shared<Message>(kWhatSourceSeekDone, shared_from_this());
+  done->setInt64("session", session_);
+  done->setInt64("operation", seek_generation_);
+  auto source = source_;
+  auto request = *active_seek_;
+  callback_runner_->PostTask([source, request, done] {
+    const status_t result = source->SeekTo(request.time_us, request.mode);
+    done->setInt32(kError, result);
+    done->post();
+  });
+}
+
+void AvPlayer::CompleteSeek(status_t error) {
+  const auto request = *active_seek_;
+  active_seek_.reset();
+  source_seek_pending_ = false;
+  if (pending_seek_) {
+    const auto next = *pending_seek_;
+    BeginSeek(next.time_us, next.mode, next.notify);
+    return;  // Superseded requests do not produce SeekComplete.
+  }
+  if (error != OK) {
+    HandleDecoderError(error);
+    return;
+  }
+  RefreshQueryMetadata();
+  audio_eos_ = video_eos_ = false;
+  if (sync_controller_) {
+    sync_controller_->Reset();
+    sync_controller_->UpdateAnchor(request.time_us, base::TimeMicros(),
+                                   request.time_us);
+    sync_controller_->SetClockType(audio_decoder_
+                                       ? IAVSyncController::ClockType::kAudio
+                                       : IAVSyncController::ClockType::kSystem);
+    sync_controller_->Pause();
+  }
+  if (audio_render_) {
+    audio_render_->Flush();
+    audio_render_->Start();
+    audio_render_->Pause();
+  }
+  if (video_render_) {
+    video_render_->Flush();
+    video_render_->Start();
+    video_render_->Pause();
+  }
+  output_paused_ = true;
+  if (CurrentState() == State::kPlaying) {
+    source_->Resume();
+  }
+  UpdateOutput(CurrentState() == State::kPlaying);
+  if (CurrentState() != State::kPlaying && video_decoder_ && video_render_) {
+    source_->Resume();
+    video_render_->PreviewOneFrame();
+    video_decoder_->Preview();
+  }
+  if (request.notify) {
+    NotifyDriverSeekComplete();
+  }
+}
+
+void AvPlayer::CompletePlayback() {
+  Dispatch(lifecycle::Event::kComplete);
+}
+
 void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
   int32_t what = 0;
   AVE_CHECK(msg->findInt32(kWhat, &what));
   switch (what) {
     case kWhatSourcePrepared: {
-      AVE_LOG(LS_INFO) << "OnSourceNotify: source prepared, source=" << source_;
-      if (source_ == nullptr) {
-        return;
+      if (CurrentState() != State::kPreparing) {
+        break;
       }
-      status_t err = ave::OK;
-      AVE_CHECK(msg->findInt32(kError, &err));
-      if (err != ave::OK) {
-        AVE_LOG(LS_ERROR) << "OnSourceNotify: prepare failed, err=" << err;
-        auto listener = listener_.lock();
-        if (listener) {
-          listener->OnError(err);
-        }
-      } else {
-        state_ = State::kPrepared;
-        AVE_LOG(LS_INFO) << "OnSourceNotify: prepared=true"
-                         << ", pending_start="
-                         << pending_start_with_prepare_async_;
+      status_t err = OK;
+      msg->findInt32(kError, &err);
+      if (err == OK) {
+        RefreshQueryMetadata();
       }
-
-      {
-        auto listener = listener_.lock();
-        AVE_LOG(LS_INFO) << "OnSourceNotify: listener lock "
-                         << (listener ? "succeeded" : "FAILED (expired)");
-        if (listener) {
-          listener->OnPrepared(err);
-          AVE_LOG(LS_INFO) << "OnSourceNotify: OnPrepared callback returned";
-        }
-      }
-
-      if (pending_start_with_prepare_async_) {
-        pending_start_with_prepare_async_ = false;
-        OnStart();
+      Dispatch(err == OK ? lifecycle::Event::kPrepared
+                         : lifecycle::Event::kFailure);
+      if (auto listener = ListenerSnapshot()) {
+        listener->OnPrepared(err);
       }
       break;
     }
@@ -1101,103 +1273,77 @@ void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
       int32_t flags = 0;
       msg->findInt32(kFlags, &flags);
       AVE_LOG(LS_DEBUG) << "flags changed: " << flags;
+      if (CurrentState() != State::kPreparing && !active_seek_) {
+        RefreshQueryMetadata();
+      }
       break;
     }
     case kWhatSourceVideoSizeChanged: {
+      if (CurrentState() != State::kPreparing && !active_seek_) {
+        RefreshQueryMetadata();
+      }
       std::shared_ptr<MediaMeta> format;
       if (msg->findObject(kMediaMeta, format) && format) {
         video_width_ = format->width();
         video_height_ = format->height();
-        auto listener = listener_.lock();
+        auto listener = ListenerSnapshot();
         if (listener) {
           listener->OnVideoSizeChanged(video_width_, video_height_);
         }
       }
       break;
     }
-    case kWhatSourceBufferingStart: {
-      paused_for_buffering_ = true;
-      if (audio_decoder_) {
-        audio_decoder_->Pause();
-      }
-      if (video_decoder_) {
-        video_decoder_->Pause();
-      }
-      if (audio_render_) {
-        audio_render_->Pause();
-      }
-      if (video_render_) {
-        video_render_->Pause();
-      }
-      {
-        auto listener = listener_.lock();
-        if (listener) {
-          listener->OnInfo(/* MEDIA_INFO_BUFFERING_START */ 701, 0);
-        }
-      }
-      break;
-    }
+    case kWhatSourceBufferingStart:
     case kWhatSourceBufferingEnd: {
-      paused_for_buffering_ = false;
-      if (state_ == State::kStarted && !paused_by_client_) {
-        AVE_LOG(LS_INFO)
-            << "OnSourceNotify: kWhatSourceBufferingEnd, resuming playback";
-        if (audio_decoder_) {
-          audio_decoder_->Resume();
-        }
-        if (video_decoder_) {
-          video_decoder_->Resume();
-        }
-        if (audio_render_) {
-          audio_render_->Resume();
-        }
-        if (video_render_) {
-          video_render_->Resume();
-        }
-      }
-      {
-        auto listener = listener_.lock();
-        if (listener) {
-          listener->OnInfo(/* MEDIA_INFO_BUFFERING_END */ 702, 0);
-        }
+      paused_for_buffering_ = what == kWhatSourceBufferingStart;
+      UpdateOutput(CurrentState() == State::kPlaying);
+      if (auto listener = ListenerSnapshot()) {
+        listener->OnInfo(paused_for_buffering_ ? 701 : 702, 0);
       }
       break;
     }
-    case kWhatSourceSeekComplete: {
-      auto listener = listener_.lock();
-      if (listener) {
-        listener->OnSeekComplete();
-      }
+    case kWhatSourceSeekComplete:
+      // SeekTo's return is the source barrier for built-in sources. The
+      // worker posts an operation-tagged completion; untagged hints are
+      // ignored.
       break;
-    }
     case kWhatSourceBufferingUpdate: {
       int32_t percent = 0;
       msg->findInt32(kPercent, &percent);
-      auto listener = listener_.lock();
+      auto listener = ListenerSnapshot();
       if (listener) {
         listener->OnBufferingUpdate(percent);
       }
       break;
     }
-    case kWhatSourceCompletion: {
-      auto listener = listener_.lock();
-      if (listener) {
-        listener->OnCompletion();
+    case kWhatSourceCompletion:
+      // Source exhaustion alone does not imply decoder/render completion.
+      if (!audio_decoder_ && !video_decoder_) {
+        CompletePlayback();
       }
       break;
-    }
-    case kWhatSourceError: {
-      status_t err = ave::UNKNOWN_ERROR;
-      msg->findInt32(kError, &err);
-      auto listener = listener_.lock();
-      if (listener) {
-        listener->OnError(err);
+    case kWhatSourceError:
+      Dispatch(lifecycle::Event::kFailure);
+      break;
+    case kWhatSourceFeedDone: {
+      status_t result = OK;
+      msg->findInt32(kError, &result);
+      if (!audio_decoder_ && !video_decoder_) {
+        if (result == media::ERROR_END_OF_STREAM) {
+          CompletePlayback();
+        } else if (result != OK && result != WOULD_BLOCK &&
+                   result != INVALID_OPERATION) {
+          HandleDecoderError(result);
+        }
       }
       break;
     }
     case kWhatSourceFetchData: {
       // Trigger scanning; decoders will pull on their own timers
-      PostScanSources();
+      if (CurrentState() == State::kPlaying ||
+          CurrentState() == State::kPaused) {
+        PostScanSources();
+      }
       break;
     }
     default:
@@ -1208,14 +1354,40 @@ void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
 void AvPlayer::OnDecoderNotify(const std::shared_ptr<Message>& msg) {
   int32_t what = 0;
   AVE_CHECK(msg->findInt32(kWhat, &what));
+  int64_t generation = 0;
+  msg->findInt64("stream_generation", &generation);
+  if (what != AVPDecoderBase::kWhatShutdownComplete &&
+      generation != stream_generation_) {
+    return;
+  }
   switch (what) {
+    case AVPDecoderBase::kWhatPreviewComplete:
+      if (CurrentState() != State::kPlaying && source_) {
+        source_->Pause();
+      }
+      break;
+    case AVPDecoderBase::kWhatShutdownComplete: {
+      const bool audio = msg->what() == kWhatAudioNotify;
+      (audio ? flushing_audio_ : flushing_video_) = SHUT_DOWN;
+      FinishCleanup();
+      break;
+    }
+    case AVPDecoderBase::kWhatFlushComplete: {
+      if (cleanup_active_) {
+        break;
+      }
+      HandleFlushComplete(msg->what() == kWhatAudioNotify);
+      FinishFlushIfPossible();
+      break;
+    }
+
     case AVPDecoder::kWhatVideoSizeChanged: {
       std::shared_ptr<MediaMeta> format;
       msg->findObject(kMediaMeta, format);
       if (format) {
         video_width_ = format->width();
         video_height_ = format->height();
-        auto listener = listener_.lock();
+        auto listener = ListenerSnapshot();
         if (listener) {
           listener->OnVideoSizeChanged(video_width_, video_height_);
         }
@@ -1240,11 +1412,9 @@ void AvPlayer::OnDecoderNotify(const std::shared_ptr<Message>& msg) {
         video_eos_ = true;
       }
 
-      if (audio_eos_ && video_eos_) {
-        auto listener = listener_.lock();
-        if (listener) {
-          listener->OnCompletion();
-        }
+      if (!active_seek_ && (!audio_decoder_ || audio_eos_) &&
+          (!video_decoder_ || video_eos_)) {
+        CompletePlayback();
       }
       break;
     }
@@ -1261,152 +1431,140 @@ void AvPlayer::OnDecoderNotify(const std::shared_ptr<Message>& msg) {
 }
 
 void AvPlayer::HandleDecoderError(status_t err) {
-  if (state_ == State::kError || state_ == State::kStopped ||
-      state_ == State::kIdle || state_ == State::kEnd) {
-    AVE_LOG(LS_INFO) << "Ignoring decoder error while player is not running, "
-                     << "state=" << static_cast<int>(state_) << ", err=" << err;
-    return;
-  }
-
-  AVE_LOG(LS_ERROR) << "Decoder error, terminating playback: " << err;
-
-  // Decoder Configure() is asynchronous. Once it reports a failure, stop all
-  // player components before notifying the client so the source cannot keep
-  // feeding data into a decoder that was never initialized.
-  ++scan_sources_generation_;
-  scan_sources_pending_ = false;
-  deferred_actions_.clear();
-  OnStop();
-  state_ = State::kError;
-
-  auto listener = listener_.lock();
-  if (listener) {
-    listener->OnError(err);
-  }
+  command_->setInt32(kError, err);
+  Dispatch(lifecycle::Event::kFailure);
 }
-
-void AvPlayer::OnRenderNotify(const std::shared_ptr<Message>& msg) {}
 
 void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
   // make message->what() to 4cc
   std::array<char, 5> what_str = {0};
   base::MakeFourCCString(message->what(), what_str.data());
   AVE_LOG(LS_INFO) << "AvPlayer::onMessageReceived:" << what_str.data();
-  std::scoped_lock l(mutex_);
-  status_t err = ave::OK;
+  command_ = message;
+  int64_t session = 0;
+  if (message->findInt64("session", &session) && session != session_) {
+    return;
+  }
+  if (cleanup_active_ && (message->what() == kWhatSourceNotify ||
+                          message->what() == kWhatSourceSeekDone ||
+                          message->what() == kWhatScanSources)) {
+    return;
+  }
   switch (message->what()) {
       /************* from avplayer ***************/
-    case kWhatSetDataSource: {
-      AVE_LOG(LS_VERBOSE) << "kWhatSetDataSource";
-      AVE_CHECK(source_ == nullptr)
-          << "SetDataSource called when source is already set";
-      std::shared_ptr<ContentSource> source;
-      AVE_CHECK(message->findObject(kContentSource, source));
-      if (source != nullptr) {
-        AVE_LOG(LS_INFO) << "set content source: " << source.get();
-        // TODO(youfa): maybe need source lock
-        source_ = source;
-      } else {
-        AVE_LOG(LS_ERROR) << "no content source found in message";
-        err = ave::UNKNOWN_ERROR;
+    case kWhatSelectTrack: {
+      int64_t index = 0;
+      int32_t select = 0;
+      message->findInt64("track_index", &index);
+      message->findInt32("select", &select);
+      status_t result = INVALID_OPERATION;
+      const auto state = CurrentState();
+      if (!cleanup_active_ && !active_seek_ && source_ &&
+          (state == State::kPrepared || state == State::kPlaying ||
+           state == State::kPaused || state == State::kPlaybackCompleted)) {
+        result =
+            static_cast<size_t>(index) < source_->GetTrackCount()
+                ? source_->SelectTrack(static_cast<size_t>(index), select != 0)
+                : BAD_VALUE;
+        if (result == OK) {
+          RefreshQueryMetadata();
+        }
       }
-      // TODO(youfa): notify listener set data source completed
+      std::shared_ptr<media::ReplyToken> reply;
+      if (message->senderAwaitsResponse(reply)) {
+        auto response = std::make_shared<Message>();
+        response->setInt32(kError, result);
+        response->postReply(reply);
+      }
       break;
     }
-
-    case kWhatSetVideoRender: {
-      std::shared_ptr<VideoRender> video_render;
-      message->findObject(kVideoRender, video_render);
-      if (audio_only_) {
-        video_render = nullptr;
+    case kWhatSetDataSource:
+      if (!Dispatch(lifecycle::Event::kSetSource)) {
+        if (auto listener = ListenerSnapshot()) {
+          listener->OnDataSourceSet(INVALID_OPERATION);
+        }
       }
-      AVE_LOG(LS_INFO) << "kWhatSetVideoRender (" << video_render_sink_.get()
-                       << ", "
-                       << ((state_ == State::kStarted && source_ != nullptr &&
-                            source_->GetTrackInfo(MediaType::VIDEO) !=
-                                nullptr) &&
-                                   video_decoder_ != nullptr
-                               ? "has"
-                               : "no")
-                       << "video decoder=" << video_decoder_.get() << ")";
-
-      if (source_ == nullptr ||
-          (state_ != State::kStarted && state_ != State::kPaused &&
-           state_ != State::kPlaybackCompleted) ||
-          source_->GetTrackInfo(MediaType::VIDEO) == nullptr ||
-          (video_decoder_ != nullptr &&
-           video_decoder_->SetVideoRender(video_render) == ave::OK)) {
-        PerformSetVideoRender(video_render);
+      break;
+    case kWhatCleanupDone:
+      ++session_;
+      cleanup_active_ = false;
+      cleanup_finishing_ = false;
+      audio_decoder_.reset();
+      video_decoder_.reset();
+      audio_render_.reset();
+      video_render_.reset();
+      source_started_ = false;
+      source_notify_.reset();
+      flushing_audio_ = flushing_video_ = NONE;
+      if (sync_controller_) {
+        sync_controller_->Reset();
+      }
+      if (CurrentState() == State::kResetting) {
+        Dispatch(lifecycle::Event::kResetDone);
+      } else if (CurrentState() == State::kStopping) {
+        Dispatch(lifecycle::Event::kStopped);
+      }
+      ReplyToWaiters();
+      break;
+    case kWhatSourceSeekDone: {
+      int64_t operation = 0;
+      message->findInt64("operation", &operation);
+      if (operation != seek_generation_ || !active_seek_) {
         break;
       }
-
-      deferred_actions_.push_back(std::make_shared<FlushDecoderAction>(
-          video_render ? FLUSH_CMD_FLUSH : FLUSH_CMD_NONE /* audio */,
-          FLUSH_CMD_FLUSH /* video */));
-      // set video render action
-      deferred_actions_.push_back(
-          std::make_shared<SetVideoRenderSinkAction>(video_render));
-      // deferred_actions_.push_back(std::make_shared<SimpleAction>(
-      //     &AvPlayer::PerformSetVideoRender, video_render));
-
-      if (video_render) {
-        if (state_ == State::kStarted || state_ == State::kPaused) {
-          // int64_t current_time_us = 0;
-          // TODO(youfa): do seek
-          //  if (GetCurrentPositionUs(current_time_us) == ave::OK) {
-          //   deferred_actions_.push_back(std::make_shared<SeekAction>(
-          //       current_time_us, SeekMode::SEEK_PREVIOUS_SYNC));
-          // }
-        }
-        // scan sources and resume decoder
-        deferred_actions_.push_back(
-            std::make_shared<SimpleAction>(&AvPlayer::PerformScanSources));
-
-        deferred_actions_.push_back(
-            std::make_shared<ResumeDecoderAction>(true /* need_notify */));
-      }
-
-      ProcessDeferredActions();
-
+      status_t result = OK;
+      message->findInt32(kError, &result);
+      CompleteSeek(result);
       break;
     }
-
-    case kWhatPrepare: {
-      AVE_CHECK(source_);
-      AVE_LOG(LS_VERBOSE) << "kWhatPrepare";
-      source_->Prepare();
+    case kWhatFailure:
+      Dispatch(lifecycle::Event::kFailure);
       break;
-    }
-
-    case kWhatStart: {
-      AVE_LOG(LS_INFO) << "kWhatStart received, state_="
-                       << static_cast<int>(state_);
-      if (state_ == State::kStarted || state_ == State::kPaused ||
-          state_ == State::kPlaybackCompleted) {
-        // do not resume yet if the source is still buffering
-        if (!paused_for_buffering_) {
-          OnResume();
-        }
+    case kWhatSetVideoRender: {
+      std::shared_ptr<VideoRender> render;
+      message->findObject(kVideoRender, render);
+      if (cleanup_active_) {
+        video_render_sink_ = audio_only_ ? nullptr : render;
       } else {
-        OnStart();
+        PerformSetVideoRender(audio_only_ ? nullptr : render);
       }
-      paused_by_client_ = false;
-      break;
-    }
-
-    case kWhatStop: {
-      OnStop();
-      // If the caller used StopSync() (postAndWaitResponse), unblock it now
-      // that OnStop() has fully executed and renders are halted.
-      std::shared_ptr<media::ReplyToken> replyId;
-      if (message->senderAwaitsResponse(replyId)) {
-        auto response = std::make_shared<Message>();
-        response->postReply(replyId);
-        AVE_LOG(LS_VERBOSE) << "kWhatStop: replied to StopSync() caller";
+      if (!cleanup_active_ && !active_seek_) {
+        PostScanSources();
       }
       break;
     }
 
+    case kWhatPrepare:
+      Dispatch(lifecycle::Event::kPrepare);
+      break;
+    case kWhatStart:
+    case kWhatResume: {
+      if (message->contains("auto_start") &&
+          !pending_start_with_prepare_async_) {
+        break;
+      }
+      Dispatch(lifecycle::Event::kStart);
+      break;
+    }
+    case kWhatPause:
+      Dispatch(lifecycle::Event::kPause);
+      break;
+    case kWhatSeek:
+      Dispatch(lifecycle::Event::kSeek);
+      break;
+    case kWhatStop:
+    case kWhatReset: {
+      std::shared_ptr<media::ReplyToken> reply;
+      if (message->senderAwaitsResponse(reply)) {
+        stop_waiters_.push_back(reply);
+      }
+      Dispatch(message->what() == kWhatStop ? lifecycle::Event::kStop
+                                            : lifecycle::Event::kReset);
+      if (!cleanup_active_) {
+        ReplyToWaiters();
+      }
+      break;
+    }
     case kWhatScanSources: {
       int32_t generation = 0;
       AVE_CHECK(message->findInt32(kGeneration, &generation));
@@ -1424,33 +1582,29 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
 
       bool rescan = false;
       if (!audio_only_ && video_render_sink_ != nullptr &&
+          source_->GetTrackInfo(MediaType::VIDEO) &&
           video_decoder_ == nullptr) {
         if (InstantiateDecoder(false, video_decoder_) == WOULD_BLOCK) {
           rescan = true;
         }
       }
 
-      if (audio_device_ != nullptr && audio_decoder_ == nullptr) {
+      if (audio_device_ != nullptr && source_->GetTrackInfo(MediaType::AUDIO) &&
+          audio_decoder_ == nullptr) {
         if (InstantiateDecoder(true, audio_decoder_) == WOULD_BLOCK) {
           rescan = true;
         }
       }
 
-      // try to feed some data
-      if ((err = source_->FeedMoreESData()) != OK) {
-        if (audio_decoder_ == nullptr && video_decoder_ == nullptr) {
-          auto listener = listener_.lock();
-          if (listener) {
-            if (err == media::ERROR_END_OF_STREAM) {
-              listener->OnCompletion();
-            } else {
-              listener->OnError(err);
-            }
-          }
-        }
-        // do nothing
-        break;
-      }
+      auto source = source_;
+      auto done =
+          std::make_shared<Message>(kWhatSourceNotify, shared_from_this());
+      done->setInt64("session", session_);
+      done->setInt32(kWhat, kWhatSourceFeedDone);
+      callback_runner_->PostTask([source, done] {
+        done->setInt32(kError, source->FeedMoreESData());
+        done->post();
+      });
 
       if (rescan) {
         message->post(1000000LL);
@@ -1459,109 +1613,25 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
       break;
     }
 
-    case kWhatSeek: {
-      int64_t seek_to_us = 0;
-      message->findInt64(kSeekToUs, &seek_to_us);
-      int32_t seek_mode = 0;
-      message->findInt32(kSeekMode, &seek_mode);
-
-      AVE_LOG(LS_VERBOSE) << "kWhatSeek seek_to_us=" << seek_to_us
-                          << " us, mode=" << seek_mode;
-
-      if (state_ != State::kStarted && state_ != State::kPaused) {
-        // Seek before the player is started. In order to preview video,
-        // need to start the player and pause it.
-        OnStart(seek_to_us, static_cast<SeekMode>(seek_mode));
-        if (state_ == State::kStarted || state_ == State::kPaused) {
-          OnPause();
-          paused_by_client_ = true;
-        }
-        NotifyDriverSeekComplete();
-        break;
-      }
-
-      // Use deferred actions for proper state management
-      deferred_actions_.push_back(std::make_shared<FlushDecoderAction>(
-          FLUSH_CMD_FLUSH /* audio */, FLUSH_CMD_FLUSH /* video */));
-
-      deferred_actions_.push_back(std::make_shared<SeekAction>(
-          seek_to_us, static_cast<SeekMode>(seek_mode)));
-
-      // After a flush without shutdown, decoder is paused.
-      // Don't resume it until source seek is done, otherwise it could
-      // start pulling stale data too soon.
-      deferred_actions_.push_back(
-          std::make_shared<ResumeDecoderAction>(true /* need_notify */));
-
-      ProcessDeferredActions();
-      break;
-    }
-
-    case kWhatPause: {
-      OnPause();
-      paused_by_client_ = true;
-      break;
-    }
-
-    case kWhatResume: {
-      OnResume();
-      break;
-    }
-
-    case kWhatReset: {
-      AVE_LOG(LS_DEBUG) << "kWhatReset";
-
-      resetting_ = true;
-
-      // Use deferred actions for proper state management
-      deferred_actions_.push_back(std::make_shared<FlushDecoderAction>(
-          FLUSH_CMD_SHUTDOWN /* audio */, FLUSH_CMD_SHUTDOWN /* video */));
-
-      deferred_actions_.push_back(
-          std::make_shared<SimpleAction>(&AvPlayer::PerformReset));
-
-      ProcessDeferredActions();
-      break;
-    }
-
     case kWhatSourceNotify: {
-      OnSourceNotify(message);
+      if (!cleanup_active_) {
+        OnSourceNotify(message);
+      }
       break;
     }
     case kWhatAudioNotify:
     case kWhatVideoNotify: {
-      OnDecoderNotify(message);
+      int32_t event = 0;
+      message->findInt32(kWhat, &event);
+      if (!cleanup_active_ || event == AVPDecoderBase::kWhatShutdownComplete) {
+        OnDecoderNotify(message);
+      }
       break;
     }
 
-    case kWhatRendererNotify: {
-      OnRenderNotify(message);
-      break;
-    }
     default:
       break;
   }
-}
-
-// Action implementations
-void AvPlayer::SeekAction::Execute(AvPlayer* player) {
-  player->PerformSeek(seek_time_us_, seek_mode_);
-}
-
-void AvPlayer::ResumeDecoderAction::Execute(AvPlayer* player) {
-  player->PerformResumeDecoders(need_notify_);
-}
-
-void AvPlayer::FlushDecoderAction::Execute(AvPlayer* player) {
-  player->PerformDecoderFlush(audio_, video_);
-}
-
-void AvPlayer::SetVideoRenderSinkAction::Execute(AvPlayer* player) {
-  player->PerformSetVideoRender(video_render_);
-}
-
-void AvPlayer::SimpleAction::Execute(AvPlayer* player) {
-  (player->*func_)();
 }
 
 }  // namespace player

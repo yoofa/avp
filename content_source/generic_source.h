@@ -40,8 +40,6 @@ class GenericSource : public Handler, public ContentSource {
   explicit GenericSource(std::shared_ptr<DemuxerFactory> demuxer_factory);
   ~GenericSource() override;
 
-  void SetNotify(Notify* notify) override;
-
   status_t SetDataSource(const char* url /*, http_downloader*/);
   status_t SetDataSource(int fd, int64_t offset, int64_t length);
   status_t SetDataSource(std::shared_ptr<DataSource> data_source);
@@ -119,7 +117,6 @@ class GenericSource : public Handler, public ContentSource {
     std::shared_ptr<PacketSource> packet_source;
   };
 
-  Notify* notify_ GUARDED_BY(lock_);
   std::string uri_ GUARDED_BY(lock_);
   ave::base::unique_fd fd_ GUARDED_BY(lock_);
   int64_t offset_ GUARDED_BY(lock_);
@@ -142,6 +139,7 @@ class GenericSource : public Handler, public ContentSource {
   int64_t audio_last_dequeue_time_us_ GUARDED_BY(lock_);
   int64_t video_last_dequeue_time_us_ GUARDED_BY(lock_);
   uint64_t pending_read_buffer_types_ GUARDED_BY(lock_);
+  int64_t read_generation_ GUARDED_BY(lock_) = 0;
 
   bool preparing_;
   bool started_;

@@ -112,6 +112,9 @@ class AVPRender {
    * @brief Stops the renderer.
    */
   virtual void Stop() EXCLUDES(mutex_);
+  // Final worker-thread barrier; invoke while the derived renderer is alive.
+  void Shutdown();
+  void PreviewOneFrame();
 
   /**
    * @brief Pauses the renderer.
@@ -158,6 +161,8 @@ class AVPRender {
   }
 
  protected:
+  virtual bool HasOutput() const REQUIRES(mutex_) { return true; }
+
   struct QueueEntry {
     std::shared_ptr<media::MediaFrame> frame;
     std::unique_ptr<RenderEvent> render_event;
@@ -219,6 +224,7 @@ class AVPRender {
   int64_t update_generation_ GUARDED_BY(mutex_);
   bool running_ GUARDED_BY(mutex_);
   bool paused_ GUARDED_BY(mutex_);
+  bool preview_ GUARDED_BY(mutex_) = false;
   bool sync_enabled_ GUARDED_BY(mutex_) = true;
   // Count of frames actually rendered (not dropped). Used to skip sync-based
   // dropping for the very first frame, which may arrive late due to codec

@@ -8,9 +8,13 @@
 #ifndef AVP_AVPLAYER_H
 #define AVP_AVPLAYER_H
 
+#include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
+#include "player_state_machine.h"
 
 #include "base/system/ave_export.h"
 
@@ -38,16 +42,7 @@ using ave::media::Handler;
 using ave::media::Looper;
 using ave::media::Message;
 
-// Forward declarations for deferred actions
-class Action;
-class SeekAction;
-class ResumeDecoderAction;
-class FlushDecoderAction;
-class SimpleAction;
-
-AVE_EXPORT class AvPlayer : public Player,
-                            public Handler,
-                            public ContentSource::Notify {
+AVE_EXPORT class AvPlayer : public Player, public Handler {
  public:
   explicit AvPlayer(
       std::shared_ptr<ContentSourceFactory> content_source_factory,
@@ -76,8 +71,8 @@ AVE_EXPORT class AvPlayer : public Player,
       override;  // Starts source, instantiates decoders, starts renderers
   status_t Stop()
       override;  // Async stop; posts kWhatStop and returns immediately
-  /// Synchronous stop: blocks the calling thread until OnStop() has fully
-  /// executed (renders halted, decoders shut down). Must NOT be called from
+  /// Compatibility barrier: waits for the normal asynchronous cleanup
+  /// (source quiescent, decoders joined, renderers stopped). Must NOT run on
   /// the player looper thread.
   status_t StopSync() override;
   /// Prepare for destruction: stops and joins the player looper thread from
@@ -104,30 +99,28 @@ AVE_EXPORT class AvPlayer : public Player,
   // Volume
   status_t SetVolume(float left_volume, float right_volume) override;
 
-  // Track management
-  // State machine enum
-  enum class State {
-    kIdle,
-    kInitialized,
-    kPreparing,
-    kPrepared,
-    kStarted,
-    kPaused,
-    kStopped,
-    kPlaybackCompleted,
-    kError,
-    kEnd
-  };
-
-  State GetState() const { return state_; }
+  using State = PlayerState;
+  PlayerState GetState() const override { return public_state_.load(); }
 
   size_t GetTrackCount() const override;
   std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
       size_t index) const override;
   status_t SelectTrack(size_t index, bool select) override;
 
+ protected:
+  // Factory seam for controllable asynchronous lifecycle tests.
+  virtual std::shared_ptr<AVPDecoderBase> CreateSessionDecoder(
+      bool audio,
+      const std::shared_ptr<Message>& notify,
+      const std::shared_ptr<AVPRender>& render,
+      const std::shared_ptr<MediaMeta>& format,
+      AVPDecoderFactory::DecoderType type);
+
  private:
   enum {
+    kWhatCleanupDone = 'clDn',
+    kWhatSourceSeekDone = 'skDn',
+    kWhatFailure = 'fail',
     kWhatSetDataSource = '=DaS',
     kWhatSetVideoRender = '=Vdr',
     kWhatPrepare = 'prep',
@@ -149,135 +142,48 @@ AVE_EXPORT class AvPlayer : public Player,
     kWhatSourceCompletion = 'sCmp',
     kWhatSourceError = 'sErr',
     kWhatSourceFetchData = 'sFch',
+    kWhatSourceFeedDone = 'sFed',
 
-    kWhatMoreDataQueued = 'more',
-    kWhatConfigPlayback = 'cfPB',
-    kWhatConfigSync = 'cfSy',
-    kWhatGetPlaybackSettings = 'gPbS',
-    kWhatGetSyncSettings = 'gSyS',
     kWhatScanSources = 'scan',
     kWhatVideoNotify = 'vidN',
     kWhatAudioNotify = 'audN',
-    kWhatClosedCaptionNotify = 'capN',
-    kWhatRendererNotify = 'renN',
-    kWhatNotifyTime = 'nfyT',
-    kWhatPollDuration = 'polD',
     kWhatSourceNotify = 'srcN',
-    kWhatGetTrackInfo = 'gTrI',
-    kWhatGetSelectedTrack = 'gSel',
     kWhatSelectTrack = 'selT',
-    kWhatGetBufferingSettings = 'gBus',
-    kWhatSetBufferingSettings = 'sBuS',
-    kWhatPrepareDrm = 'pDrm',
-    kWhatReleaseDrm = 'rDrm',
-    kWhatMediaClockNotify = 'mckN',
   };
 
   // Flush status tracking
   enum FlushStatus {
     NONE,
     FLUSHING_DECODER,
-    FLUSHING_DECODER_SHUTDOWN,
     SHUTTING_DOWN_DECODER,
     FLUSHED,
     SHUT_DOWN
   };
 
-  enum FlushCommand { FLUSH_CMD_NONE, FLUSH_CMD_FLUSH, FLUSH_CMD_SHUTDOWN };
-
-  // Action base class for deferred actions
-  class Action {
-   public:
-    Action() = default;
-    virtual ~Action() = default;
-    virtual void Execute(AvPlayer* player) = 0;
-  };
-
-  // Seek action
-  class SeekAction : public Action {
-   public:
-    explicit SeekAction(int64_t seek_time_us, SeekMode seek_mode)
-        : seek_time_us_(seek_time_us), seek_mode_(seek_mode) {}
-
-    void Execute(AvPlayer* player) override;
-
-   private:
-    int64_t seek_time_us_;
-    SeekMode seek_mode_;
-  };
-
-  // Resume decoder action
-  class ResumeDecoderAction : public Action {
-   public:
-    explicit ResumeDecoderAction(bool need_notify)
-        : need_notify_(need_notify) {}
-
-    void Execute(AvPlayer* player) override;
-
-   private:
-    bool need_notify_;
-  };
-
-  // Flush decoder action
-  class FlushDecoderAction : public Action {
-   public:
-    FlushDecoderAction(FlushCommand audio, FlushCommand video)
-        : audio_(audio), video_(video) {}
-
-    void Execute(AvPlayer* player) override;
-
-   private:
-    FlushCommand audio_;
-    FlushCommand video_;
-  };
-
-  // Set video render sink action
-  class SetVideoRenderSinkAction : public Action {
-   public:
-    explicit SetVideoRenderSinkAction(std::shared_ptr<VideoRender> video_render)
-        : video_render_(std::move(video_render)) {}
-    void Execute(AvPlayer* player) override;
-
-   private:
-    std::shared_ptr<VideoRender> video_render_;
-  };
-
-  // Simple action
-  class SimpleAction : public Action {
-   public:
-    using ActionFunc = void (AvPlayer::*)();
-    explicit SimpleAction(ActionFunc func) : func_(func) {}
-
-    void Execute(AvPlayer* player) override;
-
-   private:
-    ActionFunc func_;
-  };
-
-  /******* Source Notify *******/
-  void OnPrepared(status_t err) override;
-  void OnFlagsChanged(int32_t flags) override;
-  void OnVideoSizeChanged(std::shared_ptr<MediaMeta>& format) override;
-  void OnSeekComplete() override;
-  void OnBufferingStart() override;
-  void OnBufferingUpdate(int percent) override;
-  void OnBufferingEnd() override;
-  void OnCompletion() override;
-  void OnError(status_t error) override;
-  void OnFetchData(MediaType stream_type) override;
+  class SourceNotify;
+  bool Dispatch(lifecycle::Event event);
+  void Act(lifecycle::Action action);
+  State CurrentState() const { return fsm_.Current(); }
+  static std::shared_ptr<Message> Command(uint32_t what);
+  status_t Submit(const std::shared_ptr<Message>& message);
+  void BeginPrepare();
+  void BeginCleanup();
+  void FinishCleanup();
+  void ReplyToWaiters();
+  void UpdateOutput(bool playing);
+  void BeginSeek(int64_t time_us, SeekMode mode, bool notify = true);
+  void ContinueSeek();
+  void CompleteSeek(status_t error);
+  void CompletePlayback();
 
   /****** action methods ******/
   // Internal state machine style handlers
-  void OnStart(int64_t start_us = -1,
-               SeekMode seek_mode = SeekMode::SEEK_PREVIOUS_SYNC);
-  void OnStop();
+  void OnStart();
   void OnPause();
   void OnResume();
-  void OnSeek(int64_t seek_to_us, SeekMode seek_mode);
 
   void OnSourceNotify(const std::shared_ptr<Message>& msg);
   void OnDecoderNotify(const std::shared_ptr<Message>& msg);
-  void OnRenderNotify(const std::shared_ptr<Message>& msg);
 
   void onMessageReceived(const std::shared_ptr<Message>& message) override;
 
@@ -287,25 +193,25 @@ AVE_EXPORT class AvPlayer : public Player,
   status_t InstantiateDecoder(bool audio,
                               std::shared_ptr<AVPDecoderBase>& decoder);
   bool ShouldUsePassthrough(const std::shared_ptr<MediaMeta>& format) const;
-  // New methods for improved state management
-  void ProcessDeferredActions();
-  void PerformSeek(int64_t seek_time_us, SeekMode seek_mode);
-  void PerformDecoderFlush(FlushCommand audio, FlushCommand video);
-  void PerformReset();
-  void PerformScanSources();
-  void PerformResumeDecoders(bool need_notify);
-  void FinishResume();
+  void PerformDecoderFlush();
   void NotifyDriverSeekComplete();
-  void HandleFlushComplete(bool audio, bool is_decoder);
+  void HandleFlushComplete(bool audio);
   void HandleDecoderError(status_t err);
   void FinishFlushIfPossible();
-  void ClearFlushComplete();
-  void FlushDecoder(bool audio, bool need_shutdown);
-  void CancelPollDuration();
-  static void SchedulePollDuration();
+  void FlushDecoder(bool audio);
 
   //
-  std::mutex mutex_;
+  std::shared_ptr<Listener> ListenerSnapshot() const;
+  // Published value copies; application queries never call ContentSource.
+  struct QueryMetadata {
+    status_t duration_status = INVALID_OPERATION;
+    int64_t duration_us = 0;
+    std::vector<std::shared_ptr<MediaMeta>> tracks;
+  };
+  void RefreshQueryMetadata();
+  void ClearQueryMetadata();
+  mutable std::mutex snapshot_mutex_;
+  QueryMetadata query_metadata_;
   std::unique_ptr<base::TaskRunnerFactory> task_runner_factory_;
   std::shared_ptr<ContentSourceFactory> content_source_factory_;
   std::shared_ptr<DemuxerFactory> demuxer_factory_;
@@ -323,34 +229,51 @@ AVE_EXPORT class AvPlayer : public Player,
   std::shared_ptr<AVPVideoRender> video_render_;
   std::shared_ptr<IAVSyncController> sync_controller_;
 
-  State state_ = State::kIdle;
+  std::atomic<PlayerState> public_state_{PlayerState::kIdle};
+  PlayerStateMachine fsm_;
+  std::mutex submission_mutex_;
+  std::mutex release_mutex_;
+  bool closed_ = false;
+  bool initialized_ = false;
+  bool released_ = false;
+  std::optional<lifecycle::Action> transition_action_;
+  std::shared_ptr<Message> command_;
+  int64_t session_ = 0;
+  std::shared_ptr<SourceNotify> source_notify_;
+  int64_t stream_generation_ = 0;
+  bool cleanup_active_ = false;
+  bool cleanup_finishing_ = false;
+  bool output_paused_ = true;
+  std::vector<std::shared_ptr<media::ReplyToken>> stop_waiters_;
+  struct SeekRequest {
+    int64_t time_us;
+    SeekMode mode;
+    bool notify;
+  };
+  std::optional<SeekRequest> pending_seek_;
+  std::optional<SeekRequest> active_seek_;
+  int64_t seek_generation_ = 0;
+  bool source_seek_pending_ = false;
+
   bool pending_start_with_prepare_async_;
   bool paused_for_buffering_;
   bool sync_enabled_ = true;
   AudioPassthroughPolicy passthrough_policy_ =
       AudioPassthroughPolicy::ALWAYS_PCM;
   bool audio_only_ = false;
-  bool paused_by_client_;
+  bool configured_audio_only_ = false;
   bool source_started_;
   bool scan_sources_pending_;
   bool audio_eos_;
   bool video_eos_;
-  bool resetting_;
-  bool resume_pending_;
-  int64_t previous_seek_time_us_;
   int32_t scan_sources_generation_;
-  int32_t poll_duration_generation_;
-  int video_width_ = 0;
-  int video_height_ = 0;
-  float left_volume_ = 1.0f;
-  float right_volume_ = 1.0f;
-
-  // Deferred actions for state management
-  std::vector<std::shared_ptr<Action>> deferred_actions_;
+  std::atomic<int> video_width_{0};
+  std::atomic<int> video_height_{0};
+  std::atomic<float> left_volume_{1.0f};
+  std::atomic<float> right_volume_{1.0f};
 
   FlushStatus flushing_audio_;
   FlushStatus flushing_video_;
-  bool flush_complete_[2][2]{};  // [audio/video][decoder/renderer]
 
   std::weak_ptr<Listener> listener_;
 };

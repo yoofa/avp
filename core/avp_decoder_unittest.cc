@@ -38,7 +38,6 @@ class MockContentSource : public ContentSource {
   MockContentSource() = default;
   ~MockContentSource() override = default;
 
-  void SetNotify(Notify* notify) override { notify_ = notify; }
   void Prepare() override {}
   void Start() override {}
   void Stop() override {}
@@ -82,7 +81,6 @@ class MockContentSource : public ContentSource {
   void SetFormat(std::shared_ptr<MediaMeta> format) { format_ = format; }
 
  private:
-  Notify* notify_ = nullptr;
   std::queue<std::shared_ptr<MediaFrame>> packets_;
   std::shared_ptr<MediaMeta> format_;
 };

@@ -90,11 +90,13 @@ std::vector<uint8_t> Base64Decode(const std::string& value) {
   uint32_t packed = 0;
   uint32_t bits = 0;
   for (const char character : value) {
-    if (character == '=')
+    if (character == '=') {
       break;
+    }
     const size_t index = kAlphabet.find(character);
-    if (index == std::string::npos)
+    if (index == std::string::npos) {
       return {};
+    }
     packed = (packed << 6U) | static_cast<uint32_t>(index);
     bits += 6U;
     if (bits >= 8U) {
@@ -110,8 +112,9 @@ std::vector<uint8_t> MakeAnnexBConfig(const std::vector<std::string>& values) {
   std::vector<uint8_t> result;
   for (const auto& value : values) {
     const auto nalu = Base64Decode(value);
-    if (nalu.empty())
+    if (nalu.empty()) {
       continue;
+    }
     result.insert(result.end(), kStartCode.begin(), kStartCode.end());
     result.insert(result.end(), nalu.begin(), nalu.end());
   }
@@ -220,30 +223,35 @@ std::unordered_map<std::string, std::string> ParseAuthParameters(
   size_t offset = 0;
   while (offset < value.size()) {
     const size_t equal = value.find('=', offset);
-    if (equal == std::string::npos)
+    if (equal == std::string::npos) {
       break;
+    }
     const std::string key = ToLower(Trim(value.substr(offset, equal - offset)));
     size_t value_begin = equal + 1U;
     size_t value_end = value_begin;
     if (value_begin < value.size() && value[value_begin] == '\"') {
       ++value_begin;
       value_end = value.find('\"', value_begin);
-      if (value_end == std::string::npos)
+      if (value_end == std::string::npos) {
         break;
+      }
       offset = value_end + 1U;
     } else {
       value_end = value.find(',', value_begin);
-      if (value_end == std::string::npos)
+      if (value_end == std::string::npos) {
         value_end = value.size();
+      }
       offset = value_end;
     }
     parameters.emplace(
         key, Trim(value.substr(value_begin, value_end - value_begin)));
-    if (offset < value.size() && value[offset] == ',')
+    if (offset < value.size() && value[offset] == ',') {
       ++offset;
+    }
     while (offset < value.size() &&
-           std::isspace(static_cast<unsigned char>(value[offset])))
+           std::isspace(static_cast<unsigned char>(value[offset]))) {
       ++offset;
+    }
   }
   return parameters;
 }
@@ -337,7 +345,7 @@ RTSPSource::RTSPSource() {
 }
 
 RTSPSource::~RTSPSource() {
-  maintenance_task_.Stop();
+  timer_task_runner_->PostTaskAndWait([this] { maintenance_task_.Stop(); });
   network_thread_.PostTask([this] {
     std::scoped_lock lock(lock_);
     CloseOnNetworkThread(false);
@@ -366,25 +374,26 @@ status_t RTSPSource::SetDataSource(
   return ParseUrlLocked() ? OK : BAD_VALUE;
 }
 
-void RTSPSource::SetNotify(Notify* notify) {
-  std::scoped_lock lock(lock_);
-  notify_ = notify;
-}
-
 void RTSPSource::Prepare() {
   uint64_t generation = 0;
   {
     std::scoped_lock lock(lock_);
-    if (url_.empty() || state_ != State::kIdle) {
+    if (url_.empty()) {
+      return;
+    }
+    if (state_ == State::kStopping) {
+      network_thread_.PostTask([this] { Prepare(); });
+      return;
+    }
+    if (state_ != State::kIdle) {
       return;
     }
     generation = ++generation_;
     state_ = State::kConnecting;
   }
   network_thread_.Start();
-  network_thread_.PostTask([self = shared_from_this(), generation] {
-    self->PrepareOnNetworkThread(generation);
-  });
+  network_thread_.PostTask(
+      [this, generation] { PrepareOnNetworkThread(generation); });
 }
 
 void RTSPSource::Start() {
@@ -405,40 +414,41 @@ void RTSPSource::Stop() {
     dequeue_ready_.store(false, std::memory_order_release);
     generation = ++generation_;
   }
-  network_thread_.PostTask([self = shared_from_this(), generation] {
-    std::scoped_lock lock(self->lock_);
-    if (generation != self->generation_) {
+  maintenance_task_.Stop();
+  network_thread_.PostTask([this, generation] {
+    std::scoped_lock lock(lock_);
+    if (generation != generation_) {
       return;
     }
-    self->CloseOnNetworkThread(true);
-    self->state_ = State::kIdle;
+    CloseOnNetworkThread(true);
+    state_ = State::kIdle;
   });
 }
 
 void RTSPSource::Pause() {
-  network_thread_.PostTask([self = shared_from_this()] {
-    std::scoped_lock lock(self->lock_);
-    if (self->state_ != State::kPlaying) {
+  network_thread_.PostTask([this] {
+    std::scoped_lock lock(lock_);
+    if (state_ != State::kPlaying) {
       return;
     }
-    self->SendRequest("PAUSE", self->base_uri_);
-    self->state_ = State::kPaused;
-    self->started_ = false;
-    self->dequeue_ready_.store(false, std::memory_order_release);
+    SendRequest("PAUSE", base_uri_);
+    state_ = State::kPaused;
+    started_ = false;
+    dequeue_ready_.store(false, std::memory_order_release);
   });
 }
 
 void RTSPSource::Resume() {
-  network_thread_.PostTask([self = shared_from_this()] {
-    std::scoped_lock lock(self->lock_);
-    if (self->state_ != State::kPaused) {
+  network_thread_.PostTask([this] {
+    std::scoped_lock lock(lock_);
+    if (state_ != State::kPaused) {
       return;
     }
-    self->ResetMediaLocked();
-    self->buffering_ = true;
-    self->started_ = true;
-    self->SendRequest("PLAY", self->base_uri_);
-    self->state_ = State::kPlay;
+    ResetMediaLocked();
+    buffering_ = true;
+    started_ = true;
+    SendRequest("PLAY", base_uri_);
+    state_ = State::kPlay;
   });
 }
 
@@ -732,17 +742,13 @@ void RTSPSource::StartPlayback() {
   state_ = State::kPlay;
   const uint64_t generation = generation_;
   maintenance_task_ = base::RepeatingTaskHandle::Start(
-      timer_task_runner_->Get(),
-      [weak = weak_from_this(), generation]() -> uint64_t {
-        if (const auto self = weak.lock()) {
-          self->network_thread_.PostTask([self, generation] {
-            std::scoped_lock lock(self->lock_);
-            if (generation == self->generation_ &&
-                self->state_ != State::kIdle) {
-              self->CheckBuffering();
-            }
-          });
-        }
+      timer_task_runner_->Get(), [this, generation]() -> uint64_t {
+        network_thread_.PostTask([this, generation] {
+          std::scoped_lock lock(lock_);
+          if (generation == generation_ && state_ != State::kIdle) {
+            CheckBuffering();
+          }
+        });
         return kMaintenancePeriodUs;
       });
 }
@@ -921,15 +927,15 @@ void RTSPSource::CheckBuffering() {
   if (started_ && buffering_ && minimum_buffered_us >= kResumeBufferUs) {
     buffering_ = false;
     dequeue_ready_.store(true, std::memory_order_release);
-    if (notify_) {
-      notify_->OnBufferingEnd();
+    if (auto callback = notify()) {
+      callback->OnBufferingEnd();
     }
   } else if (started_ && !buffering_ &&
              minimum_buffered_us < kUnderflowBufferUs) {
     buffering_ = true;
     dequeue_ready_.store(false, std::memory_order_release);
-    if (notify_) {
-      notify_->OnBufferingStart();
+    if (auto callback = notify()) {
+      callback->OnBufferingStart();
     }
   }
   if (state_ == State::kPlaying &&
@@ -949,26 +955,27 @@ void RTSPSource::CheckBuffering() {
 }
 
 void RTSPSource::NotifyPrepared(status_t result) {
-  if (!notify_) {
+  auto callback = notify();
+  if (!callback) {
     return;
   }
   if (result == OK) {
-    notify_->OnFlagsChanged(FLAG_CAN_PAUSE | FLAG_DYNAMIC_DURATION);
+    callback->OnFlagsChanged(FLAG_CAN_PAUSE | FLAG_DYNAMIC_DURATION);
     if (auto* track = FindTrackByTypeLocked(media::MediaType::VIDEO);
         track && track->format) {
       auto format = track->format;
-      notify_->OnVideoSizeChanged(format);
+      callback->OnVideoSizeChanged(format);
     }
   }
-  notify_->OnPrepared(result);
+  callback->OnPrepared(result);
 }
 
 void RTSPSource::NotifyError(status_t result) {
   state_ = State::kError;
   if (!prepared_) {
     NotifyPrepared(result);
-  } else if (notify_) {
-    notify_->OnError(result);
+  } else if (auto callback = notify()) {
+    callback->OnError(result);
   }
 }
 
@@ -1193,8 +1200,9 @@ bool RTSPSource::ConfigureTrackFromSdp(Track& track) {
         it != track.fmtp.end()) {
       std::vector<std::string> values;
       std::istringstream stream(it->second);
-      for (std::string value; std::getline(stream, value, ',');)
+      for (std::string value; std::getline(stream, value, ',');) {
         values.push_back(Trim(value));
+      }
       const auto config = MakeAnnexBConfig(values);
       if (!config.empty()) {
         track.format->SetPrivateData(static_cast<uint32_t>(config.size()),
@@ -1211,8 +1219,9 @@ bool RTSPSource::ConfigureTrackFromSdp(Track& track) {
         std::make_unique<media::rtp_rtcp::VideoRtpDepacketizerH265>();
     std::vector<std::string> values;
     for (const char* key : {"sprop-vps", "sprop-sps", "sprop-pps"}) {
-      if (const auto it = track.fmtp.find(key); it != track.fmtp.end())
+      if (const auto it = track.fmtp.find(key); it != track.fmtp.end()) {
         values.push_back(it->second);
+      }
     }
     const auto config = MakeAnnexBConfig(values);
     if (!config.empty()) {

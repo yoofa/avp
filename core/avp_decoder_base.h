@@ -26,6 +26,9 @@ class AVPDecoderBase : public Handler {
  public:
   enum {
     kWhatDecoderError = 'decE',
+    kWhatFlushComplete = 'fDon',
+    kWhatShutdownComplete = 'sDon',
+    kWhatPreviewComplete = 'pDon',
   };
   explicit AVPDecoderBase(std::shared_ptr<Message> notify,
                           std::shared_ptr<ContentSource> source,
@@ -39,7 +42,10 @@ class AVPDecoderBase : public Handler {
   void Start();
   // synchronize pause
   void Pause();
+  void PauseAsync();
+  void Join();
   void Resume();
+  void Preview();
   void Flush();
   void Shutdown();
   /// Synchronous shutdown: blocks until OnShutdown() has fully executed on
@@ -73,6 +79,7 @@ class AVPDecoderBase : public Handler {
   virtual void OnStart() = 0;
   virtual void OnPause() = 0;
   virtual void OnResume() = 0;
+  virtual void OnPreview() { OnResume(); }
   virtual void OnFlush() = 0;
   virtual void OnShutdown() = 0;
 

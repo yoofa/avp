@@ -48,7 +48,6 @@ class HttpLiveSource : public ContentSource {
       const char* url,
       const std::unordered_map<std::string, std::string>& headers);
 
-  void SetNotify(Notify* notify) override;
   void Prepare() override;
   void Start() override;
   void Stop() override;
@@ -142,7 +141,6 @@ class HttpLiveSource : public ContentSource {
       const std::shared_ptr<media::MediaFrame>& frame,
       int64_t offset_us);
 
-  Notify* notify_ = nullptr;
   std::shared_ptr<HTTPProvider> http_provider_;
 
   std::string master_url_;

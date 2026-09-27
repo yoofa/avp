@@ -9,6 +9,7 @@
 #define CONTENT_SOURCE_H
 
 #include <memory>
+#include <mutex>
 
 #include "base/errors.h"
 
@@ -106,9 +107,13 @@ class ContentSource {
    * This function sets the notify object for the content source. The notify
    * object is responsible for receiving notifications from the content source.
    *
-   * @param notify A shared pointer to the Notify object.
+   * The source holds a weak reference. Each callback must lock it through
+   * notify() before use, so the player can retire a session independently.
    */
-  virtual void SetNotify(Notify* notify) = 0;
+  void SetNotify(const std::shared_ptr<Notify>& callback) {
+    std::scoped_lock lock(notify_mutex_);
+    notify_ = callback;
+  }
 
   /**
    * @brief Prepare the content source for playback.
@@ -207,7 +212,9 @@ class ContentSource {
    * @brief Seeks to the specified time position.
    * @param seek_time_us The time position to seek to in microseconds.
    * @param mode The seek mode.
-   * @return The status of the operation.
+   * @return The final seek result. The Player calls this on its Source worker
+   * and waits for it before completing the coordinated Seek. An asynchronous
+   * source must wait for its own seek work before returning.
    */
   virtual status_t SeekTo(int64_t /* seek_time_us */, SeekMode /* mode */) {
     return ave::INVALID_OPERATION;
@@ -224,6 +231,16 @@ class ContentSource {
    * @return The status of the operation.
    */
   virtual status_t FeedMoreESData() { return ave::INVALID_OPERATION; }
+
+ protected:
+  std::shared_ptr<Notify> notify() const {
+    std::scoped_lock lock(notify_mutex_);
+    return notify_.lock();
+  }
+
+ private:
+  mutable std::mutex notify_mutex_;
+  std::weak_ptr<Notify> notify_;
 };
 
 }  // namespace player

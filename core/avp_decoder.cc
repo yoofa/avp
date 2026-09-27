@@ -53,10 +53,52 @@ AVPDecoder::~AVPDecoder() {
   }
 }
 
+// Each callback object captures its codec incarnation when installed. Queued
+// callbacks from a retired codec cannot operate on replacement buffer indices.
+class AVPDecoder::Callback : public CodecCallback {
+ public:
+  Callback(std::shared_ptr<Handler> handler, int64_t generation)
+      : prototype_(std::make_shared<Message>(0, handler)) {
+    prototype_->setInt64("codec_generation", generation);
+  }
+  void OnInputBufferAvailable(size_t index) override {
+    Buffer(kWhatInputBufferAvailable, index);
+  }
+  void OnOutputBufferAvailable(size_t index) override {
+    Buffer(kWhatOutputBufferAvailable, index);
+  }
+  void OnOutputFormatChanged(
+      const std::shared_ptr<MediaMeta>& format) override {
+    auto msg = Make(kWhatDecodingFormatChange);
+    msg->setObject(kMediaMeta, format);
+    msg->post();
+  }
+  void OnError(status_t error) override {
+    auto msg = Make(kWhatDecodingError);
+    msg->setInt32(kError, error);
+    msg->post();
+  }
+  void OnFrameRendered(std::shared_ptr<Message>) override {}
+
+ private:
+  std::shared_ptr<Message> Make(uint32_t what) {
+    auto msg = prototype_->dup();
+    msg->setWhat(what);
+    return msg;
+  }
+  void Buffer(uint32_t what, size_t index) {
+    auto msg = Make(what);
+    msg->setInt32(kIndex, static_cast<int32_t>(index));
+    msg->post();
+  }
+  const std::shared_ptr<Message> prototype_;
+};
+
 void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   AVE_CHECK(format != nullptr);
   AVE_CHECK(decoder_ == nullptr);
 
+  format_ = format;
   auto mime = format->mime();
 
   AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: mime=" << mime
@@ -111,7 +153,10 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   }
 
   AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: setting callback";
-  decoder_->SetCallback(this);
+  auto callback =
+      std::make_shared<Callback>(shared_from_this(), ++codec_generation_);
+  callbacks_.push_back(callback);
+  decoder_->SetCallback(callback.get());
   codec_state_ = CodecState::kConfigured;
   AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: complete";
 }
@@ -173,6 +218,11 @@ void AVPDecoder::OnPause() {
 }
 
 void AVPDecoder::OnResume() {
+  preview_ = false;
+  ResumeInternal();
+}
+
+void AVPDecoder::ResumeInternal() {
   if (codec_state_ != CodecState::kPaused) {
     return;
   }
@@ -197,20 +247,31 @@ void AVPDecoder::OnResume() {
   OnRequestInputBuffers();
 }
 
+void AVPDecoder::OnPreview() {
+  preview_ = true;
+  ResumeInternal();
+}
+
 void AVPDecoder::OnFlush() {
-  AVE_LOG(LS_VERBOSE) << "onFlush";
-  if (decoder_) {
-    decoder_->Flush();
+  // Existing backends have incompatible Flush restart contracts: the NDK
+  // backend does not restart async mode, and SimpleCodec retains checked-out
+  // buffer indices. Recreate the codec at this barrier so no old buffers can
+  // cross a seek. Renderers and the logical player session are retained.
+  const auto format = format_;
+  OnShutdown();
+  OnConfigure(format);
+  if (codec_state_ == CodecState::kConfigured) {
+    OnStart();
+    OnPause();
   }
   input_packet_queue_.clear();
-  pending_input_buffer_indices_.clear();
-  pending_output_buffer_indices_.clear();
   eos_reached_ = false;
   eos_sent_ = false;
 }
 
 void AVPDecoder::OnShutdown() {
   AVE_LOG(LS_INFO) << "AVPDecoder::OnShutdown";
+  preview_ = false;
   codec_state_ = CodecState::kStopping;
   if (decoder_) {
     // Suppress new NDK callback posts before the codec transitions out of
@@ -357,9 +418,12 @@ void AVPDecoder::HandleAnInputBuffer(size_t index) {
     if (eos_reached_) {
       if (!eos_sent_) {
         codec_buffer->SetRange(0, 0);
-        if (codec_buffer->format()) {
-          codec_buffer->format()->SetEos(true);
+        if (!codec_buffer->format()) {
+          codec_buffer->format() = MediaMeta::CreatePtr(
+              is_audio_ ? MediaType::AUDIO : MediaType::VIDEO,
+              MediaMeta::FormatType::kSample);
         }
+        codec_buffer->format()->SetEos(true);
         AVE_LOG(LS_INFO) << "HandleAnInputBuffer: queuing EOS buffer index="
                          << index;
         status_t err = decoder_->QueueInputBuffer(index);
@@ -376,6 +440,7 @@ void AVPDecoder::HandleAnInputBuffer(size_t index) {
     // No data yet; schedule a retry so we don't send an empty (EOS) buffer
     auto retry_msg =
         std::make_shared<Message>(kWhatRetryInputBuffer, shared_from_this());
+    retry_msg->setInt64("codec_generation", codec_generation_);
     retry_msg->setInt32(kIndex, static_cast<int32_t>(index));
     retry_msg->post(5 * 1000LL);  // 5 ms
     return;
@@ -540,6 +605,13 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
       decoder_->ReleaseOutputBuffer(index, false);
     }
   }
+  if (preview_) {
+    preview_ = false;
+    OnPause();
+    auto done = notify_->dup();
+    done->setInt32(kWhat, kWhatPreviewComplete);
+    done->post();
+  }
 }
 
 void AVPDecoder::HandleAnOutputFormatChanged(
@@ -571,43 +643,12 @@ void AVPDecoder::HandleAnCodecError(status_t err) {
   ReportError(err);
 }
 
-/*********************** CodecCallback *************************/
-void AVPDecoder::OnInputBufferAvailable(size_t index) {
-  auto msg = std::make_shared<Message>(AVPDecoder::kWhatInputBufferAvailable,
-                                       shared_from_this());
-  msg->setInt32(kIndex, static_cast<int32_t>(index));
-  msg->post();
-}
-
-void AVPDecoder::OnOutputBufferAvailable(size_t index) {
-  auto msg = std::make_shared<Message>(AVPDecoder::kWhatOutputBufferAvailable,
-                                       shared_from_this());
-  msg->setInt32(kIndex, static_cast<int32_t>(index));
-  msg->post();
-}
-
-void AVPDecoder::OnOutputFormatChanged(
-    const std::shared_ptr<MediaMeta>& format) {
-  auto msg = std::make_shared<Message>(AVPDecoder::kWhatDecodingFormatChange,
-                                       shared_from_this());
-  msg->setObject(kMediaMeta, format);
-  msg->post();
-}
-
-void AVPDecoder::OnError(status_t err) {
-  auto msg = std::make_shared<Message>(AVPDecoder::kWhatDecodingError,
-                                       shared_from_this());
-  msg->setInt32(kError, err);
-  msg->post();
-}
-
-void AVPDecoder::OnFrameRendered(std::shared_ptr<Message> /*notify*/) {
-  auto msg = std::make_shared<Message>(AVPDecoder::kWhatFrameRendered,
-                                       shared_from_this());
-  msg->post();
-}
-
 void AVPDecoder::onMessageReceived(const std::shared_ptr<Message>& msg) {
+  int64_t generation = 0;
+  if (msg->findInt64("codec_generation", &generation) &&
+      generation != codec_generation_) {
+    return;
+  }
   switch (msg->what()) {
     case kWhatSetVideoRender: {
       std::shared_ptr<VideoRender> video_render;
