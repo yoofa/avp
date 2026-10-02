@@ -43,9 +43,10 @@ class MockAudioTrack : public media::AudioTrack {
     if (!ts) {
       return -EINVAL;
     }
-    ts->framePosition = position_;
-    ts->timeNs = 0;
-    ts->quality = media::AudioTimestampQuality::ESTIMATED;
+    if (timestamp_.timeNs == 0) {
+      return INVALID_OPERATION;
+    }
+    *ts = timestamp_;
     return OK;
   }
 
@@ -94,7 +95,11 @@ class MockAudioTrack : public media::AudioTrack {
   const std::vector<uint8_t>& GetLastWriteData() const {
     return last_write_data_;
   }
-  void SetPosition(int64_t position) { position_ = position; }
+  void SetPosition(int64_t position,
+                   media::AudioTimestampQuality quality =
+                       media::AudioTimestampQuality::ESTIMATED) {
+    timestamp_ = {position, base::TimeMicros() * 1000, quality};
+  }
   void SetFramesWritten(uint32_t frames_written) {
     frames_written_ = frames_written;
   }
@@ -108,7 +113,7 @@ class MockAudioTrack : public media::AudioTrack {
   media::audio_config_t config_;
   AudioCallback callback_;
   void* cookie_{};
-  int64_t position_ = 0;
+  media::AudioTimestamp timestamp_;
   uint32_t frames_written_ = 0;
   size_t bytes_written_ = 0;
   int64_t start_time_us_ = 0;
@@ -359,7 +364,6 @@ TEST_F(AVPAudioRenderTest, PcmAnchorUsesReportedBufferDuration) {
   auto track = mock_audio_device_->last_track();
   ASSERT_NE(track, nullptr);
   track->SetBufferDurationInUs(100000);
-  track->SetPosition(0);
 
   audio_render_->RenderFrame(CreateTestAudioFrame(1'000'000));
   mock_task_runner_factory_->runner()->AdvanceTimeUs(1000);
@@ -468,7 +472,7 @@ TEST_F(AVPAudioRenderTest, CompressedAnchorClampsToLastWrittenFrame) {
   ASSERT_NE(track, nullptr);
 
   track->SetBufferDurationInUs(793000);
-  track->SetPosition(44100);
+  track->SetPosition(44100, media::AudioTimestampQuality::PRECISE);
   track->SetFramesWritten(44100 * 3 - 1);
 
   audio_render_->RenderFrame(

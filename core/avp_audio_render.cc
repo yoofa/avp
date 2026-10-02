@@ -8,6 +8,7 @@
 #include "avp_audio_render.h"
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 #include "base/ave_config.h"
@@ -24,7 +25,30 @@ namespace player {
 namespace {
 constexpr int64_t kCompressedStartPrerollUs = 250000;
 constexpr int64_t kPcmPositionPollIntervalUs = 20000;
+
+const char* TimestampQualityName(media::AudioTimestampQuality quality) {
+  switch (quality) {
+    case media::AudioTimestampQuality::UNKNOWN:
+      return "UNKNOWN";
+    case media::AudioTimestampQuality::ESTIMATED:
+      return "ESTIMATED";
+    case media::AudioTimestampQuality::PRECISE:
+      return "PRECISE";
+  }
+  return "UNKNOWN";
 }
+
+int64_t GetPlayoutPositionUs(const media::AudioTimestamp& timestamp,
+                             int64_t now_us,
+                             uint32_t sample_rate) {
+  const int64_t position_us = timestamp.framePosition * 1000000LL / sample_rate;
+  // Estimated positions already approximate playout at the time of sampling.
+  if (timestamp.quality == media::AudioTimestampQuality::ESTIMATED) {
+    return position_us;
+  }
+  return position_us + std::max<int64_t>(0, now_us - timestamp.timeNs / 1000);
+}
+}  // namespace
 
 AVPAudioRender::AVPAudioRender(base::TaskRunnerFactory* task_runner_factory,
                                IAVSyncController* avsync_controller,
@@ -149,6 +173,7 @@ void AVPAudioRender::Start() {
     pcm_last_written_end_pts_us_ = 0;
     pcm_last_position_poll_time_us_ = 0;
     pcm_media_start_pts_valid_ = false;
+    last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
 
     if (audio_sink_ready_ && audio_track_) {
       if (IsCompressedOutputLocked()) {
@@ -243,6 +268,7 @@ void AVPAudioRender::Flush() {
     pcm_last_written_end_pts_us_ = 0;
     pcm_last_position_poll_time_us_ = 0;
     pcm_media_start_pts_valid_ = false;
+    last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
 
     if (audio_track_) {
       audio_track_->Flush();
@@ -638,6 +664,7 @@ void AVPAudioRender::DestroyAudioTrack() {
     passthrough_position_poll_pending_ = false;
     audio_track_->Close();
     audio_track_.reset();
+    last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
     AVE_LOG(LS_INFO) << "Audio track destroyed";
   }
 }
@@ -820,6 +847,35 @@ void AVPAudioRender::UpdateSyncAnchor(
   UpdatePcmSyncAnchorLocked(frame_pts_us, frame_end_pts_us);
 }
 
+bool AVPAudioRender::ReadAudioTimestampLocked(
+    media::AudioTimestamp& timestamp) {
+  using Quality = media::AudioTimestampQuality;
+  const status_t status =
+      audio_track_ ? audio_track_->GetTimestamp(&timestamp) : INVALID_OPERATION;
+  const bool available = status == OK && timestamp.timeNs > 0 &&
+                         timestamp.framePosition >= 0 &&
+                         (timestamp.quality == Quality::ESTIMATED ||
+                          timestamp.quality == Quality::PRECISE);
+  const Quality quality = available ? timestamp.quality : Quality::UNKNOWN;
+  if (last_timestamp_quality_ != quality) {
+    AVE_LOG(LS_INFO)
+        << "Audio timestamp quality changed: "
+        << TimestampQualityName(last_timestamp_quality_) << " -> "
+        << TimestampQualityName(quality)
+        << " output=" << (IsCompressedOutputLocked() ? "compressed" : "pcm")
+        << " frame_position=" << timestamp.framePosition
+        << " sample_rate_hz=" << current_audio_config_.sample_rate
+        << " timestamp_ns=" << timestamp.timeNs << " sample_age_us="
+        << (timestamp.timeNs > 0
+                ? std::to_string(base::TimeMicros() - timestamp.timeNs / 1000)
+                : "n/a")
+        << " reported_quality=" << TimestampQualityName(timestamp.quality)
+        << " status=" << status;
+    last_timestamp_quality_ = quality;
+  }
+  return available;
+}
+
 void AVPAudioRender::UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
                                                int64_t frame_end_pts_us) {
   if (!GetAVSyncController()) {
@@ -835,21 +891,14 @@ void AVPAudioRender::UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
   pcm_last_position_poll_time_us_ = base::TimeMicros();
 
   media::AudioTimestamp timestamp{};
-  const bool have_timestamp =
-      audio_track_ && audio_track_->GetTimestamp(&timestamp) == OK &&
-      timestamp.timeNs > 0 && current_audio_config_.sample_rate > 0;
-  if (have_timestamp) {
+  if (current_audio_config_.sample_rate > 0 &&
+      ReadAudioTimestampLocked(timestamp)) {
     const int64_t now_us = base::TimeMicros();
-    int64_t played_frames = timestamp.framePosition;
-    const int64_t elapsed_ns = now_us * 1000LL - timestamp.timeNs;
-    if (elapsed_ns > 0 && current_audio_config_.sample_rate > 0) {
-      played_frames += static_cast<int64_t>(
-          elapsed_ns * current_audio_config_.sample_rate / 1000000000LL);
-    }
-    int64_t heard_pts_us = pcm_media_start_pts_us_ +
-                           static_cast<int64_t>(played_frames) * 1000000LL /
-                               current_audio_config_.sample_rate;
-    heard_pts_us = std::min(heard_pts_us, pcm_last_written_end_pts_us_);
+    const int64_t heard_pts_us =
+        std::min(pcm_media_start_pts_us_ +
+                     GetPlayoutPositionUs(timestamp, now_us,
+                                          current_audio_config_.sample_rate),
+                 pcm_last_written_end_pts_us_);
     GetAVSyncController()->UpdateAnchor(heard_pts_us, now_us,
                                         pcm_last_written_end_pts_us_);
     return;
@@ -868,8 +917,6 @@ void AVPAudioRender::UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
   // Using (pts - latency, now) means: "right now the heard position is
   // pts - latency".  GetMasterClock then advances with real time from that
   // base, so after `latency` seconds the clock correctly reaches `pts`.
-  // The monotonic-advancement guard in UpdateAnchor prevents rapid burst
-  // writes from jumping the clock backwards between bursts.
   int64_t heard_pts_us = frame_end_pts_us - buffer_latency_us;
 
   AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().render_sync_logs_enabled())
@@ -910,21 +957,11 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
   }
 
   media::AudioTimestamp ts{};
-  const bool have_position = audio_track_->GetTimestamp(&ts) == OK;
+  const bool have_position = ReadAudioTimestampLocked(ts);
   const int64_t current_sys_time_us = base::TimeMicros();
 
-  // Extrapolate frame position forward from the timestamp's reference point.
-  int64_t played_frames = ts.framePosition;
-  if (have_position && ts.timeNs > 0 && current_audio_config_.sample_rate > 0) {
-    const int64_t current_sys_time_ns = current_sys_time_us * 1000LL;
-    const int64_t elapsed_ns = current_sys_time_ns - ts.timeNs;
-    if (elapsed_ns > 0) {
-      played_frames += static_cast<int64_t>(
-          elapsed_ns * current_audio_config_.sample_rate / 1000000000LL);
-    }
-  }
-
-  if (played_frames == 0 && !passthrough_position_started_) {
+  if ((!have_position || ts.framePosition == 0) &&
+      !passthrough_position_started_) {
     if (last_position_log_time_us_ == 0 ||
         current_sys_time_us - last_position_log_time_us_ >= 500000) {
       AVE_LOG(LS_INFO) << "Offload position: waiting for playout start"
@@ -943,9 +980,8 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
   }
 
   passthrough_position_started_ = true;
-  const int64_t played_duration_us = static_cast<int64_t>(played_frames) *
-                                     1000000LL /
-                                     current_audio_config_.sample_rate;
+  const int64_t played_duration_us = GetPlayoutPositionUs(
+      ts, current_sys_time_us, current_audio_config_.sample_rate);
   int64_t heard_pts_us =
       passthrough_media_start_pts_valid_
           ? passthrough_media_start_pts_us_ + played_duration_us
@@ -959,18 +995,17 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
 
   if (last_position_log_time_us_ == 0 ||
       current_sys_time_us - last_position_log_time_us_ >= 500000) {
-    if (played_frames < last_played_frames_) {
+    if (ts.framePosition < last_played_frames_) {
       AVE_LOG(LS_WARNING) << "Offload position: played_frames="
-                          << static_cast<int64_t>(played_frames)
+                          << ts.framePosition
                           << " media_pts_ms=" << heard_pts_us / 1000;
     } else {
-      AVE_LOG(LS_INFO) << "Offload position: played_frames="
-                       << static_cast<int64_t>(played_frames)
+      AVE_LOG(LS_INFO) << "Offload position: played_frames=" << ts.framePosition
                        << " media_pts_ms=" << heard_pts_us / 1000;
     }
     last_position_log_time_us_ = current_sys_time_us;
   }
-  last_played_frames_ = played_frames;
+  last_played_frames_ = ts.framePosition;
 }
 
 bool AVPAudioRender::SupportsPlaybackRateChange() const {

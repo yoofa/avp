@@ -177,6 +177,8 @@ class AVPAudioRender : public AVPRender {
       REQUIRES(mutex_);
   void UpdatePcmSyncAnchorLocked(int64_t frame_pts_us, int64_t frame_end_pts_us)
       REQUIRES(mutex_);
+  bool ReadAudioTimestampLocked(media::AudioTimestamp& timestamp)
+      REQUIRES(mutex_);
   void MaybeUpdatePcmSyncAnchorOnStallLocked() REQUIRES(mutex_);
   void MaybeScheduleCompressedPositionPollLocked(uint32_t delay_us = 10000)
       REQUIRES(mutex_);
@@ -210,6 +212,8 @@ class AVPAudioRender : public AVPRender {
   int64_t last_audio_pts_us_ GUARDED_BY(mutex_);
   int64_t last_position_log_time_us_ GUARDED_BY(mutex_){0};
   int64_t last_played_frames_ GUARDED_BY(mutex_){0};
+  media::AudioTimestampQuality last_timestamp_quality_ GUARDED_BY(mutex_) =
+      media::AudioTimestampQuality::UNKNOWN;
 
   // PCM write-pacing: prevent PCM sinks that accept data too quickly from
   // racing the clock ahead of real playout. Compressed/offload tracks are
