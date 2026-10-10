@@ -57,7 +57,7 @@ AvpPlayerJni::AvpPlayerJni(JNIEnv* env,
                            jboolean audio_only)
     : j_player_(env,
                 jni_zero::JavaRef<jobject>::CreateLeaky(env, j_player)) {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::AvpPlayerJni created";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::AvpPlayerJni created";
 
   // Create JavaAudioDevice from the Java AudioDevice object.
   player::Player::Builder builder;
@@ -69,12 +69,12 @@ AvpPlayerJni::AvpPlayerJni(JNIEnv* env,
         std::make_shared<media::android::JavaAudioDevice>(j_audio_device_);
     java_audio_device_->Init();
     builder.setAudioDevice(java_audio_device_);
-    AVE_LOG(LS_INFO) << "AvpPlayerJni: using JavaAudioDevice";
+    AVE_LOG(LS_VERBOSE) << "AvpPlayerJni: using JavaAudioDevice";
   }
   if (j_http_provider) {
     builder.setHttpProvider(
         std::make_shared<JavaHttpProvider>(env, j_http_provider));
-    AVE_LOG(LS_INFO) << "AvpPlayerJni: using JavaHttpProvider";
+    AVE_LOG(LS_VERBOSE) << "AvpPlayerJni: using JavaHttpProvider";
   }
   builder.setSyncEnabled(sync_enabled)
       .setAudioPassthroughPolicy(
@@ -90,7 +90,7 @@ AvpPlayerJni::AvpPlayerJni(JNIEnv* env,
     self_as_listener_ =
         std::shared_ptr<player::Player::Listener>(this, [](auto*) {});
     player_->SetListener(self_as_listener_);
-    AVE_LOG(LS_INFO) << "AvpPlayerJni: player initialized, listener set";
+    AVE_LOG(LS_VERBOSE) << "AvpPlayerJni: player initialized, listener set";
   } else {
     AVE_LOG(LS_ERROR) << "AvpPlayerJni: failed to create player";
   }
@@ -135,7 +135,7 @@ void AvpPlayerJni::SetVideoRenderer(JNIEnv* env, jboolean has_renderer) {
 
 void AvpPlayerJni::SetSurface(JNIEnv* env,
                               const jni_zero::JavaRef<jobject>& surface) {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::SetSurface called";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::SetSurface called";
 
   // Release existing surface render (decrements ANativeWindow ref count).
   native_window_render_.reset();
@@ -147,8 +147,8 @@ void AvpPlayerJni::SetSurface(JNIEnv* env,
           std::make_shared<media::AndroidNativeWindowRender>(window);
       // AndroidNativeWindowRender acquired its own reference; release ours.
       ANativeWindow_release(window);
-      AVE_LOG(LS_INFO) << "AvpPlayerJni::SetSurface: native_window_render="
-                       << native_window_render_.get();
+      AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::SetSurface: native_window_render="
+                          << native_window_render_.get();
     }
   }
 
@@ -157,28 +157,28 @@ void AvpPlayerJni::SetSurface(JNIEnv* env,
 
   if (native_window_render_) {
     player_->SetVideoRender(native_window_render_);
-    AVE_LOG(LS_INFO) << "AvpPlayerJni::SetSurface: video render set";
+    AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::SetSurface: video render set";
   } else {
     player_->SetVideoRender(nullptr);
-    AVE_LOG(LS_INFO) << "AvpPlayerJni::SetSurface: video render cleared";
+    AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::SetSurface: video render cleared";
   }
 }
 
 void AvpPlayerJni::Prepare(JNIEnv* env) {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::Prepare called";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Prepare called";
   if (!player_)
     return;
   player_->Prepare();
 }
 
 void AvpPlayerJni::Start(JNIEnv* env) {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::Start called";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Start called";
   if (!player_) {
     AVE_LOG(LS_ERROR) << "AvpPlayerJni::Start: player_ is null!";
     return;
   }
   player_->Start();
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::Start: player_->Start() returned";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Start: player_->Start() returned";
 }
 
 void AvpPlayerJni::Pause(JNIEnv* env) {
@@ -212,19 +212,19 @@ void AvpPlayerJni::Reset(JNIEnv* env) {
 }
 
 void AvpPlayerJni::Release(JNIEnv* env) {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::Release: begin";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Release: begin";
   if (player_) {
     // 1. Synchronously stop: renders halted, decoders shut down.
     player_->StopSync();
     // 2. Join the player looper thread from THIS (JNI) thread. This prevents
     //    ~AvPlayer() from running on the looper thread and self-joining.
     player_->Release();
-    AVE_LOG(LS_INFO)
+    AVE_LOG(LS_VERBOSE)
         << "AvpPlayerJni::Release: looper stopped, destroying player";
     // 3. Now safe to reset: ~AvPlayer() runs here on JNI thread; looper is
     //    already stopped so player_looper_->stop() in ~AvPlayer() is a no-op.
     player_.reset();
-    AVE_LOG(LS_INFO) << "AvpPlayerJni::Release: player destroyed";
+    AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Release: player destroyed";
   }
   self_as_listener_.reset();
   native_window_render_.reset();
@@ -333,7 +333,7 @@ void AvpPlayerJni::OnPrepared(status_t err) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::OnPrepared: calling Java callback"
                       << ", j_player_.obj()=" << j_player_.obj();
   Java_AvpPlayer_onNativePrepared(env, j_player_, static_cast<int>(err));
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::OnPrepared: Java callback returned";
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::OnPrepared: Java callback returned";
 }
 
 void AvpPlayerJni::OnCompletion() {
@@ -361,8 +361,8 @@ void AvpPlayerJni::OnBufferingUpdate(int percent) {
 }
 
 void AvpPlayerJni::OnVideoSizeChanged(int width, int height) {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::OnVideoSizeChanged: " << width << "x"
-                   << height;
+  AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::OnVideoSizeChanged: " << width << "x"
+                      << height;
   JNIEnv* env = AttachCurrentThreadIfNeeded();
   Java_AvpPlayer_onNativeVideoSizeChanged(env, j_player_, width, height);
 }

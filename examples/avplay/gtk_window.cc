@@ -105,7 +105,7 @@ void GtkWnd::onKeyPress(GtkWidget* /*widget*/, GdkEventKey* key) {
 void GtkWnd::onClicked(GtkWidget* widget) {}
 
 void GtkWnd::onRedraw() {
-  AVE_LOG(ave::LS_INFO) << "GtkWnd::onRedraw called";
+  // AVE_LOG(ave::LS_INFO) << "GtkWnd::onRedraw called";
 
   if (video_render_ != nullptr && video_render_->image() != nullptr &&
       draw_area_ != nullptr) {
@@ -150,8 +150,8 @@ void GtkWnd::draw(GtkWidget* /*widget*/, cairo_t* cr) {
   if (!draw_buffer_) {
     return;
   }
-  AVE_LOG(ave::LS_INFO) << "GtkWnd::draw, width: " << width_
-                        << " height: " << height_;
+  // AVE_LOG(ave::LS_INFO) << "GtkWnd::draw, width: " << width_
+  //                       << " height: " << height_;
   cairo_format_t format = CAIRO_FORMAT_RGB24;
   cairo_surface_t* surface = cairo_image_surface_create_for_data(
       draw_buffer_.get(), format, width_ * 2, height_ * 2,

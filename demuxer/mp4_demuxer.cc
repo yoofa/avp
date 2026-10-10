@@ -148,11 +148,11 @@ status_t Mp4Source::Read(std::shared_ptr<MediaFrame>& frame,
 Mp4Demuxer::Mp4Demuxer(std::shared_ptr<DataSource> data_source)
     : Demuxer(std::move(data_source)),
       en_debug_log_(base::AveConfig::GetInstance().demuxer_logs_enabled()) {
-  AVE_LOG(LS_INFO) << "Mp4Demuxer created";
+  AVE_LOG(LS_VERBOSE) << "Mp4Demuxer created";
 }
 
 Mp4Demuxer::~Mp4Demuxer() {
-  AVE_LOG(LS_INFO) << "Mp4Demuxer destroyed";
+  AVE_LOG(LS_VERBOSE) << "Mp4Demuxer destroyed";
 }
 
 std::optional<DemuxerSniffResult> Mp4Demuxer::Sniff(
@@ -189,7 +189,7 @@ status_t Mp4Demuxer::Init() {
     return ERROR_IO;
   }
 
-  AVE_LOG(LS_INFO) << "Mp4Demuxer::Init file_size=" << file_size;
+  AVE_LOG(LS_VERBOSE) << "Mp4Demuxer::Init file_size=" << file_size;
 
   status_t err = ParseBoxes(0, file_size, 0);
   if (err != OK) {
@@ -313,7 +313,7 @@ status_t Mp4Demuxer::ParseBoxes(off64_t offset, off64_t end_offset, int depth) {
 }
 
 status_t Mp4Demuxer::ParseMoov(off64_t offset, off64_t size) {
-  AVE_LOG(LS_INFO) << "ParseMoov offset=" << offset << " size=" << size;
+  AVE_LOG(LS_VERBOSE) << "ParseMoov offset=" << offset << " size=" << size;
 
   off64_t end = offset + size;
   off64_t pos = offset;
@@ -349,7 +349,7 @@ status_t Mp4Demuxer::ParseMoov(off64_t offset, off64_t size) {
 }
 
 status_t Mp4Demuxer::ParseTrak(off64_t offset, off64_t size) {
-  AVE_LOG(LS_INFO) << "ParseTrak offset=" << offset << " size=" << size;
+  AVE_LOG(LS_VERBOSE) << "ParseTrak offset=" << offset << " size=" << size;
 
   TrakParseContext ctx;
   ctx.track.sample_table = std::make_unique<SampleTable>(data_source_.get());
@@ -391,12 +391,12 @@ status_t Mp4Demuxer::ParseTrak(off64_t offset, off64_t size) {
   }
 
   tracks_.push_back(std::move(ctx.track));
-  AVE_LOG(LS_INFO) << "Added track #" << tracks_.size() - 1 << " type="
-                   << (tracks_.back().media_type == media::MediaType::VIDEO
-                           ? "VIDEO"
-                           : "AUDIO")
-                   << " samples="
-                   << tracks_.back().sample_table->CountSamples();
+  AVE_LOG(LS_VERBOSE) << "Added track #" << tracks_.size() - 1 << " type="
+                      << (tracks_.back().media_type == media::MediaType::VIDEO
+                              ? "VIDEO"
+                              : "AUDIO")
+                      << " samples="
+                      << tracks_.back().sample_table->CountSamples();
 
   return OK;
 }
@@ -526,8 +526,8 @@ status_t Mp4Demuxer::ParseMdhd(off64_t offset, off64_t size, Track* track) {
   track->sample_table->SetTimescale(timescale);
   track->duration_us = static_cast<int64_t>(duration) * 1000000LL / timescale;
 
-  AVE_LOG(LS_INFO) << "mdhd: timescale=" << timescale
-                   << " duration=" << track->duration_us / 1000 << "ms";
+  AVE_LOG(LS_VERBOSE) << "mdhd: timescale=" << timescale
+                      << " duration=" << track->duration_us / 1000 << "ms";
   return OK;
 }
 
@@ -569,7 +569,7 @@ status_t Mp4Demuxer::ParseHdlr(off64_t offset, off64_t size, Track* track) {
 }
 
 status_t Mp4Demuxer::ParseStbl(off64_t offset, off64_t size, Track* track) {
-  AVE_LOG(LS_INFO) << "ParseStbl offset=" << offset << " size=" << size;
+  AVE_LOG(LS_VERBOSE) << "ParseStbl offset=" << offset << " size=" << size;
 
   off64_t end = offset + size;
   off64_t pos = offset;
@@ -829,8 +829,8 @@ status_t Mp4Demuxer::ParseVideoSampleEntry(off64_t offset,
     track->meta->SetDuration(base::TimeDelta::Micros(track->duration_us));
   }
 
-  AVE_LOG(LS_INFO) << "Video entry: " << width << "x" << height
-                   << " mime=" << (mime ? mime : "unknown");
+  AVE_LOG(LS_VERBOSE) << "Video entry: " << width << "x" << height
+                      << " mime=" << (mime ? mime : "unknown");
 
   // Parse child boxes for codec-specific data (avcC, hvcC, esds, etc.)
   off64_t child_offset = offset + 78;  // past fixed visual sample entry fields
@@ -852,7 +852,7 @@ status_t Mp4Demuxer::ParseVideoSampleEntry(off64_t offset,
                                  avcc_size) == avcc_size) {
           track->meta->SetPrivateData(static_cast<uint32_t>(avcc_size),
                                       avcc_data.data());
-          AVE_LOG(LS_INFO) << "avcC: " << avcc_size << " bytes";
+          AVE_LOG(LS_VERBOSE) << "avcC: " << avcc_size << " bytes";
         }
       }
     } else if (child.type == FOURCC_hvcC) {
@@ -863,7 +863,7 @@ status_t Mp4Demuxer::ParseVideoSampleEntry(off64_t offset,
                                  hvcc_size) == hvcc_size) {
           track->meta->SetPrivateData(static_cast<uint32_t>(hvcc_size),
                                       hvcc_data.data());
-          AVE_LOG(LS_INFO) << "hvcC: " << hvcc_size << " bytes";
+          AVE_LOG(LS_VERBOSE) << "hvcC: " << hvcc_size << " bytes";
         }
       }
     } else if (child.type == FOURCC_dvcC) {
@@ -890,7 +890,7 @@ status_t Mp4Demuxer::ParseVideoSampleEntry(off64_t offset,
                 ((dvcc_data[2] & 0x01) << 5) | ((dvcc_data[3] >> 3) & 0x1f);
             track->meta->SetCodecProfile(dv_profile);
             track->meta->SetCodecLevel(dv_level);
-            AVE_LOG(LS_INFO)
+            AVE_LOG(LS_VERBOSE)
                 << "dvcC: version=" << static_cast<int>(dv_version_major) << "."
                 << static_cast<int>(dv_version_minor)
                 << " profile=" << static_cast<int>(dv_profile)
@@ -1018,9 +1018,9 @@ status_t Mp4Demuxer::ParseAudioSampleEntry(off64_t offset,
       break;
   }
 
-  AVE_LOG(LS_INFO) << "Audio entry: sr=" << sample_rate
-                   << " ch=" << channel_count << " bits=" << sample_size_bits
-                   << " mime=" << (mime ? mime : "unknown");
+  AVE_LOG(LS_VERBOSE) << "Audio entry: sr=" << sample_rate
+                      << " ch=" << channel_count << " bits=" << sample_size_bits
+                      << " mime=" << (mime ? mime : "unknown");
 
   // Parse child boxes for codec-specific data
   off64_t child_offset = offset + 28;
@@ -1060,12 +1060,12 @@ status_t Mp4Demuxer::ParseAudioSampleEntry(off64_t offset,
               uint32_t asc_sr = ave::media::GetSamplingRate(freq_index);
               if (asc_sr > 0) {
                 track->meta->SetSampleRate(asc_sr);
-                AVE_LOG(LS_INFO) << "AAC ASC sample_rate=" << asc_sr;
+                AVE_LOG(LS_VERBOSE) << "AAC ASC sample_rate=" << asc_sr;
               }
               uint8_t ch_config = (asc[1] >> 3) & 0x0f;
               uint8_t asc_ch = ave::media::GetChannelCount(ch_config);
               if (asc_ch > 0 && asc_ch != channel_count) {
-                AVE_LOG(LS_INFO)
+                AVE_LOG(LS_VERBOSE)
                     << "AAC ASC channels=" << static_cast<int>(asc_ch);
               }
             }

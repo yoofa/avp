@@ -25,9 +25,8 @@ public class PlayerActivity extends Activity {
     public static final String EXTRA_AUDIO_ONLY = "audio_only";
     private static final long CONTROL_HIDE_DELAY_MS = 4000;
     private static final long POSITION_UPDATE_INTERVAL_MS = 500;
-    // Temporarily enabled for HLS diagnosis. Disable after collecting a log
-    // to avoid per-access-unit and render-decision log volume in normal use.
-    private static final boolean ENABLE_AVP_DIAGNOSTICS = true;
+    // Enable temporarily when debugging demuxing or AV sync.
+    private static final boolean ENABLE_AVP_DIAGNOSTICS = false;
 
     private SurfaceView surfaceView;
     private View topBar;

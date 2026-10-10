@@ -70,8 +70,8 @@ std::shared_ptr<AVPDecoderBase> AVPDecoderFactory::CreateDecoder(
   }
 
   auto mime = format->mime();
-  AVE_LOG(LS_INFO) << "CreateDecoder: mime=" << mime
-                   << ", type=" << decoder_type;
+  AVE_LOG(LS_VERBOSE) << "CreateDecoder: mime=" << mime
+                      << ", type=" << decoder_type;
 
   // Override decoder type based on format if needed
   if (decoder_type == DECODER_NORMAL) {

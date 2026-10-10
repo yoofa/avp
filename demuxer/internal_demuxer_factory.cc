@@ -139,7 +139,7 @@ std::shared_ptr<Demuxer> InternalDemuxerFactory::CreateDemuxer(
 
     auto demuxer = candidate.create_and_init(data_source);
     if (demuxer) {
-      AVE_LOG(LS_INFO) << "InternalDemuxerFactory: using " << candidate.name;
+      AVE_LOG(LS_VERBOSE) << "InternalDemuxerFactory: using " << candidate.name;
       AVE_LOG(LS_VERBOSE) << "InternalDemuxerFactory: detected container "
                           << sniff_result->container_mime_type;
     }

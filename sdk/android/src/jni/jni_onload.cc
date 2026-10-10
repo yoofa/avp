@@ -18,7 +18,7 @@ namespace ave {
 namespace jni {
 
 extern "C" jint JNIEXPORT JNICALL JNI_OnLoad(JavaVM* jvm, void* reserved) {
-  AVE_LOG(LS_INFO) << "AVP JNI_OnLoad";
+  AVE_LOG(LS_VERBOSE) << "AVP JNI_OnLoad";
   jint ret = InitGlobalJniVariables(jvm);
   if (ret < 0) {
     return -1;
@@ -30,7 +30,7 @@ extern "C" jint JNIEXPORT JNICALL JNI_OnLoad(JavaVM* jvm, void* reserved) {
 }
 
 extern "C" void JNIEXPORT JNICALL JNI_OnUnload(JavaVM* jvm, void* reserved) {
-  AVE_LOG(LS_INFO) << "AVP JNI_OnUnload";
+  AVE_LOG(LS_VERBOSE) << "AVP JNI_OnUnload";
 }
 
 }  // namespace jni

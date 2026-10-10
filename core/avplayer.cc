@@ -83,7 +83,7 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
 }
 
 AvPlayer::~AvPlayer() {
-  AVE_LOG(LS_INFO) << "~AvPlayer: begin destructor";
+  AVE_LOG(LS_VERBOSE) << "~AvPlayer: begin destructor";
   // Safety net: stop renders if StopSync() was not called.
   if (audio_render_) {
     audio_render_->Stop();
@@ -98,7 +98,7 @@ AvPlayer::~AvPlayer() {
   // Looper::stop() will detach instead of join to avoid deadlock.
   player_looper_->unregisterHandler(id());
   player_looper_->stop();
-  AVE_LOG(LS_INFO) << "~AvPlayer: destructor complete";
+  AVE_LOG(LS_VERBOSE) << "~AvPlayer: destructor complete";
 }
 
 status_t AvPlayer::SetListener(std::shared_ptr<Listener> listener) {
@@ -455,11 +455,19 @@ status_t AvPlayer::InstantiateDecoder(
   }
 
   std::string mime = format->mime();
-  AVE_LOG(LS_INFO) << "InstantiateDecoder: audio=" << audio << ", mime=" << mime
-                   << ", width=" << format->width()
-                   << ", height=" << format->height()
-                   << ", sample_rate=" << format->sample_rate()
-                   << ", bitrate=" << format->bitrate();
+  if (format->stream_type() == MediaType::AUDIO) {
+    AVE_LOG(LS_INFO) << "InstantiateDecoder: audio mime=" << mime
+                     << " sample_rate=" << format->sample_rate()
+                     << " bitrate=" << format->bitrate();
+  } else if (format->stream_type() == MediaType::VIDEO) {
+    AVE_LOG(LS_INFO) << "InstantiateDecoder: video mime=" << mime
+                     << " width=" << format->width()
+                     << " height=" << format->height()
+                     << " bitrate=" << format->bitrate();
+  } else {
+    AVE_LOG(LS_INFO) << "InstantiateDecoder: mime=" << mime << " stream_type="
+                     << static_cast<int>(format->stream_type());
+  }
 
   // Determine decoder type — check if passthrough should be used for audio.
   auto decoder_type = AVPDecoderFactory::DECODER_NORMAL;
@@ -518,7 +526,7 @@ status_t AvPlayer::InstantiateDecoder(
     return ave::UNKNOWN_ERROR;
   }
 
-  AVE_LOG(LS_INFO) << "InstantiateDecoder: decoder created, initializing...";
+  AVE_LOG(LS_VERBOSE) << "InstantiateDecoder: decoder created, initializing...";
   decoder->Init();
 
   // For video decoders, pass the raw VideoRender sink (e.g.
@@ -526,13 +534,13 @@ status_t AvPlayer::InstantiateDecoder(
   // ANativeWindow and enable hardware surface rendering. This must be
   // posted before Configure() so the looper processes it first.
   if (!audio && video_render_sink_) {
-    AVE_LOG(LS_INFO) << "InstantiateDecoder: setting video render sink on "
-                        "decoder: "
-                     << video_render_sink_.get();
+    AVE_LOG(LS_VERBOSE) << "InstantiateDecoder: setting video render sink on "
+                           "decoder: "
+                        << video_render_sink_.get();
     decoder->SetVideoRender(video_render_sink_);
   }
 
-  AVE_LOG(LS_INFO) << "InstantiateDecoder: configuring decoder...";
+  AVE_LOG(LS_VERBOSE) << "InstantiateDecoder: configuring decoder...";
   decoder->Configure(format);
 
   // Start the renderer BEFORE starting the decoder so that no frames are
@@ -549,16 +557,16 @@ status_t AvPlayer::InstantiateDecoder(
   // available by the time playback is triggered, so there is no reason to
   // defer renderer start.
   if (audio && audio_render_) {
-    AVE_LOG(LS_INFO)
+    AVE_LOG(LS_VERBOSE)
         << "InstantiateDecoder: starting audio render before decoder";
     audio_render_->Start();
   } else if (!audio && video_render_) {
-    AVE_LOG(LS_INFO)
+    AVE_LOG(LS_VERBOSE)
         << "InstantiateDecoder: starting video render before decoder";
     video_render_->Start();
   }
 
-  AVE_LOG(LS_INFO) << "InstantiateDecoder: starting decoder...";
+  AVE_LOG(LS_VERBOSE) << "InstantiateDecoder: starting decoder...";
   decoder->Start();
   if (CurrentState() != State::kPlaying || paused_for_buffering_ ||
       active_seek_) {
@@ -571,7 +579,7 @@ status_t AvPlayer::InstantiateDecoder(
     }
   }
 
-  AVE_LOG(LS_INFO) << "InstantiateDecoder: decoder started for " << mime;
+  AVE_LOG(LS_VERBOSE) << "InstantiateDecoder: decoder started for " << mime;
   return ave::OK;
 }
 
@@ -621,9 +629,9 @@ bool AvPlayer::ShouldUsePassthrough(
                        << "format=" << static_cast<uint32_t>(audio_format);
       return false;
     }
-    AVE_LOG(LS_INFO) << "ShouldUsePassthrough: PREFER_PASSTHROUGH, using "
-                     << "passthrough for format="
-                     << static_cast<uint32_t>(audio_format);
+    AVE_LOG(LS_VERBOSE) << "ShouldUsePassthrough: PREFER_PASSTHROUGH, using "
+                        << "passthrough for format="
+                        << static_cast<uint32_t>(audio_format);
     return true;
   }
 
@@ -682,7 +690,7 @@ void AvPlayer::OnStart() {
   }
 
   if (has_video && video_decoder_ == nullptr && video_render_sink_ != nullptr) {
-    AVE_LOG(LS_INFO) << "OnStart: instantiating video decoder";
+    AVE_LOG(LS_VERBOSE) << "OnStart: instantiating video decoder";
     status_t err = InstantiateDecoder(false /* audio */, video_decoder_);
     if (err != ave::OK) {
       // Video decoder failed (e.g. unsupported codec like Dolby Vision on
@@ -711,7 +719,7 @@ void AvPlayer::OnStart() {
   }
 
   if (has_audio && audio_decoder_ == nullptr && audio_device_ != nullptr) {
-    AVE_LOG(LS_INFO) << "OnStart: instantiating audio decoder";
+    AVE_LOG(LS_VERBOSE) << "OnStart: instantiating audio decoder";
     const status_t err = InstantiateDecoder(true /* audio */, audio_decoder_);
     if (err != OK && err != WOULD_BLOCK) {
       auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
@@ -740,7 +748,7 @@ void AvPlayer::OnStart() {
 
   // In case tracks/sinks appear later, keep scanning
   PostScanSources();
-  AVE_LOG(LS_INFO) << "OnStart: complete";
+  AVE_LOG(LS_VERBOSE) << "OnStart: complete";
 }
 
 void AvPlayer::OnPause() {
@@ -1439,7 +1447,7 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
   // make message->what() to 4cc
   std::array<char, 5> what_str = {0};
   base::MakeFourCCString(message->what(), what_str.data());
-  AVE_LOG(LS_INFO) << "AvPlayer::onMessageReceived:" << what_str.data();
+  AVE_LOG(LS_VERBOSE) << "AvPlayer::onMessageReceived:" << what_str.data();
   command_ = message;
   int64_t session = 0;
   if (message->findInt64("session", &session) && session != session_) {
@@ -1576,9 +1584,9 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
 
       scan_sources_pending_ = false;
 
-      AVE_LOG(LS_INFO) << "scaning sources, already has audio: "
-                       << (audio_decoder_ != nullptr)
-                       << ", has video: " << (video_decoder_ != nullptr);
+      AVE_LOG(LS_VERBOSE) << "scaning sources, already has audio: "
+                          << (audio_decoder_ != nullptr)
+                          << ", has video: " << (video_decoder_ != nullptr);
 
       bool rescan = false;
       if (!audio_only_ && video_render_sink_ != nullptr &&

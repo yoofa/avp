@@ -31,8 +31,8 @@ std::shared_ptr<Demuxer> DefaultDemuxerFactory::CreateDemuxer(
     auto demuxer = internal_factory_->CreateDemuxer(
         data_source, preferred_container_mime_types);
     if (demuxer) {
-      AVE_LOG(LS_INFO) << "DefaultDemuxerFactory: using internal demuxer ("
-                       << demuxer->name() << ")";
+      AVE_LOG(LS_VERBOSE) << "DefaultDemuxerFactory: using internal demuxer ("
+                          << demuxer->name() << ")";
       return demuxer;
     }
   }

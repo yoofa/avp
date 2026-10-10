@@ -68,8 +68,8 @@ status_t SampleTable::SetTimeToSampleParams(off64_t data_offset,
     num_samples_ += sample_count;
   }
 
-  AVE_LOG(LS_INFO) << "stts: " << entry_count << " entries, " << num_samples_
-                   << " total samples";
+  AVE_LOG(LS_VERBOSE) << "stts: " << entry_count << " entries, " << num_samples_
+                      << " total samples";
   return OK;
 }
 
@@ -106,7 +106,7 @@ status_t SampleTable::SetCompositionTimeToSampleParams(off64_t data_offset,
   }
 
   has_ctts_ = true;
-  AVE_LOG(LS_INFO) << "ctts: " << entry_count << " entries";
+  AVE_LOG(LS_VERBOSE) << "ctts: " << entry_count << " entries";
   return OK;
 }
 
@@ -148,7 +148,7 @@ status_t SampleTable::SetSampleToChunkParams(off64_t data_offset,
                         .sample_description_index = sample_desc_index};
   }
 
-  AVE_LOG(LS_INFO) << "stsc: " << entry_count << " entries";
+  AVE_LOG(LS_VERBOSE) << "stsc: " << entry_count << " entries";
   return OK;
 }
 
@@ -180,8 +180,8 @@ status_t SampleTable::SetSampleSizeParams(off64_t data_offset,
                         << " != stts count " << num_samples_;
   }
 
-  AVE_LOG(LS_INFO) << "stsz: " << sample_count
-                   << " samples, default_size=" << default_size;
+  AVE_LOG(LS_VERBOSE) << "stsz: " << sample_count
+                      << " samples, default_size=" << default_size;
   return OK;
 }
 
@@ -203,8 +203,8 @@ status_t SampleTable::SetChunkOffsetParams(off64_t data_offset,
   chunk_offset_data_offset_ = data_offset + 4;
   chunk_offset_is_64bit_ = is_co64;
 
-  AVE_LOG(LS_INFO) << (is_co64 ? "co64" : "stco") << ": " << entry_count
-                   << " chunks";
+  AVE_LOG(LS_VERBOSE) << (is_co64 ? "co64" : "stco") << ": " << entry_count
+                      << " chunks";
   return OK;
 }
 
@@ -239,7 +239,7 @@ status_t SampleTable::SetSyncSampleParams(off64_t data_offset,
   }
 
   has_sync_table_ = true;
-  AVE_LOG(LS_INFO) << "stss: " << entry_count << " sync samples";
+  AVE_LOG(LS_VERBOSE) << "stss: " << entry_count << " sync samples";
   return OK;
 }
 

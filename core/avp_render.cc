@@ -44,9 +44,7 @@ void AVPRender::RenderFrame(std::shared_ptr<media::MediaFrame> frame,
   std::unique_lock<std::mutex> lock(mutex_);
 
   if (!running_) {
-    AVE_LOG(LS_WARNING) << "RenderFrame: renderer not running, dropping "
-                        << (frame ? static_cast<int>(frame->stream_type()) : -1)
-                        << " frame";
+    // Decoder output may still arrive while shutdown is in progress.
     // Must fire the callback even for dropped frames so that the caller
     // (e.g. video decoder) releases its codec output buffer.  Without this
     // the codec exhausts all output slots and stalls permanently.

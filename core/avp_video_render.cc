@@ -22,42 +22,43 @@ AVPVideoRender::AVPVideoRender(base::TaskRunnerFactory* task_runner_factory,
       total_frames_rendered_(0),
       total_frames_dropped_(0),
       last_video_pts_us_(0) {
-  AVE_LOG(LS_INFO) << "AVPVideoRender created";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender created";
 }
 
 AVPVideoRender::~AVPVideoRender() {
-  AVE_LOG(LS_INFO) << "AVPVideoRender destroyed";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender destroyed";
 }
 
 void AVPVideoRender::SetSink(std::shared_ptr<media::VideoRender> video_render) {
   std::scoped_lock lock(mutex_);
   video_render_ = video_render;
-  AVE_LOG(LS_INFO) << "Video sink set: " << (video_render_ ? "valid" : "null");
+  AVE_LOG(LS_VERBOSE) << "Video sink set: "
+                      << (video_render_ ? "valid" : "null");
 }
 
 void AVPVideoRender::Start() {
   AVPRender::Start();
-  AVE_LOG(LS_INFO) << "AVPVideoRender started";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender started";
 }
 
 void AVPVideoRender::Stop() {
   AVPRender::Stop();
-  AVE_LOG(LS_INFO) << "AVPVideoRender stopped";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender stopped";
 }
 
 void AVPVideoRender::Pause() {
   AVPRender::Pause();
-  AVE_LOG(LS_INFO) << "AVPVideoRender paused";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender paused";
 }
 
 void AVPVideoRender::Resume() {
   AVPRender::Resume();
-  AVE_LOG(LS_INFO) << "AVPVideoRender resumed";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender resumed";
 }
 
 void AVPVideoRender::Flush() {
   AVPRender::Flush();
-  AVE_LOG(LS_INFO) << "AVPVideoRender flushed";
+  AVE_LOG(LS_VERBOSE) << "AVPVideoRender flushed";
 }
 
 uint64_t AVPVideoRender::RenderFrameInternal(
@@ -82,8 +83,8 @@ uint64_t AVPVideoRender::RenderFrameInternal(
       current_video_format_.SetHeight(video_info->height);
       current_video_format_.SetPixelFormat(video_info->pixel_format);
       format_initialized_ = true;
-      AVE_LOG(LS_INFO) << "Video format initialized: " << video_info->width
-                       << "x" << video_info->height;
+      AVE_LOG(LS_VERBOSE) << "Video format initialized: " << video_info->width
+                          << "x" << video_info->height;
     }
   }
 

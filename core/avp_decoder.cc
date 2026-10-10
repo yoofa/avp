@@ -101,9 +101,9 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   format_ = format;
   auto mime = format->mime();
 
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: mime=" << mime
-                   << ", stream_type="
-                   << static_cast<int>(format->stream_type());
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: mime=" << mime
+                      << ", stream_type="
+                      << static_cast<int>(format->stream_type());
 
   is_audio_ = !strncasecmp("audio/", mime.c_str(), 6);
   auto codec_id = ave::media::MimeToCodecId(mime.c_str());
@@ -115,9 +115,9 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
     return;
   }
 
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: codec_id="
-                   << static_cast<int>(codec_id)
-                   << ", creating decoder via factory for mime=" << mime;
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: codec_id="
+                      << static_cast<int>(codec_id)
+                      << ", creating decoder via factory for mime=" << mime;
   decoder_ = codec_factory_->CreateCodecByMime(mime, false);
 
   if (decoder_ == nullptr) {
@@ -127,7 +127,8 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
     return;
   }
 
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: codec created, configuring...";
+  AVE_LOG(LS_VERBOSE)
+      << "AVPDecoder::OnConfigure: codec created, configuring...";
 
   auto config = std::make_shared<ave::media::CodecConfig>();
   config->format = format;
@@ -135,8 +136,8 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   config->info.media_type = is_audio_ ? MediaType::AUDIO : MediaType::VIDEO;
   if (video_render_) {
     config->video_render = video_render_;
-    AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: video_render set: "
-                     << video_render_.get();
+    AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: video_render set: "
+                        << video_render_.get();
   } else if (!is_audio_) {
     AVE_LOG(LS_WARNING)
         << "AVPDecoder::OnConfigure: video decoder has NO video_render set!";
@@ -152,13 +153,13 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
     return;
   }
 
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: setting callback";
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: setting callback";
   auto callback =
       std::make_shared<Callback>(shared_from_this(), ++codec_generation_);
   callbacks_.push_back(callback);
   decoder_->SetCallback(callback.get());
   codec_state_ = CodecState::kConfigured;
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnConfigure: complete";
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: complete";
 }
 
 void AVPDecoder::OnSetParameters(const std::shared_ptr<Message>& params) {
@@ -179,7 +180,7 @@ void AVPDecoder::OnSetVideoRender(
 }
 
 void AVPDecoder::OnStart() {
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnStart: is_audio=" << is_audio_;
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnStart: is_audio=" << is_audio_;
   if (decoder_ == nullptr) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnStart: no decoder";
     ReportError(ave::UNKNOWN_ERROR);
@@ -203,7 +204,7 @@ void AVPDecoder::OnStart() {
   }
 
   codec_state_ = CodecState::kRunning;
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnStart: codec started, requesting input";
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnStart: codec started, requesting input";
   OnRequestInputBuffers();
 }
 
@@ -214,7 +215,7 @@ void AVPDecoder::OnPause() {
   // MediaCodec::stop() tears down its configured state. Pause must keep the
   // codec started so Resume can continue using its outstanding buffers.
   codec_state_ = CodecState::kPaused;
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnPause: codec kept running";
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnPause: codec kept running";
 }
 
 void AVPDecoder::OnResume() {
@@ -228,9 +229,9 @@ void AVPDecoder::ResumeInternal() {
   }
 
   codec_state_ = CodecState::kRunning;
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnResume: resuming queued codec buffers"
-                   << ", input=" << pending_input_buffer_indices_.size()
-                   << ", output=" << pending_output_buffer_indices_.size();
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnResume: resuming queued codec buffers"
+                      << ", input=" << pending_input_buffer_indices_.size()
+                      << ", output=" << pending_output_buffer_indices_.size();
 
   auto pending_output_buffer_indices =
       std::move(pending_output_buffer_indices_);
@@ -270,7 +271,7 @@ void AVPDecoder::OnFlush() {
 }
 
 void AVPDecoder::OnShutdown() {
-  AVE_LOG(LS_INFO) << "AVPDecoder::OnShutdown";
+  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnShutdown";
   preview_ = false;
   codec_state_ = CodecState::kStopping;
   if (decoder_) {

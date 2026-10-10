@@ -65,8 +65,8 @@ AVPAudioRender::AVPAudioRender(base::TaskRunnerFactory* task_runner_factory,
       total_bytes_written_(0),
       last_audio_pts_us_(-1) {
   AVE_CHECK(audio_device_ != nullptr);
-  AVE_LOG(LS_INFO) << "AVPAudioRender created, master_stream: "
-                   << master_stream;
+  AVE_LOG(LS_VERBOSE) << "AVPAudioRender created, master_stream: "
+                      << master_stream;
 }
 
 AVPAudioRender::~AVPAudioRender() {
@@ -106,7 +106,7 @@ status_t AVPAudioRender::OpenAudioSink(const media::audio_config_t& config) {
         }
       }
     }
-    AVE_LOG(LS_INFO) << "Audio sink opened successfully";
+    AVE_LOG(LS_VERBOSE) << "Audio sink opened successfully";
   } else {
     audio_sink_ready_ = false;
     format_initialized_ = false;
@@ -120,7 +120,7 @@ void AVPAudioRender::CloseAudioSink() {
   std::scoped_lock lock(mutex_);
 
   if (audio_sink_ready_) {
-    AVE_LOG(LS_INFO) << "Closing audio sink";
+    AVE_LOG(LS_VERBOSE) << "Closing audio sink";
     DestroyAudioTrack();
     audio_sink_ready_ = false;
     format_initialized_ = false;
@@ -177,7 +177,7 @@ void AVPAudioRender::Start() {
 
     if (audio_sink_ready_ && audio_track_) {
       if (IsCompressedOutputLocked()) {
-        AVE_LOG(LS_INFO)
+        AVE_LOG(LS_VERBOSE)
             << "Deferring compressed track start until preroll is queued";
       } else {
         StartAudioTrackLocked("renderer start");
@@ -199,7 +199,7 @@ void AVPAudioRender::Stop() {
         audio_track_->Pause();
         audio_track_->Flush();
         audio_track_->Stop();
-        AVE_LOG(LS_INFO) << "Audio track stopped";
+        AVE_LOG(LS_VERBOSE) << "Audio track stopped";
       }
       audio_track_started_ = false;
     }
@@ -215,7 +215,7 @@ void AVPAudioRender::Pause() {
       ++passthrough_position_poll_generation_;
       passthrough_position_poll_pending_ = false;
       audio_track_->Pause();
-      AVE_LOG(LS_INFO) << "Audio track paused";
+      AVE_LOG(LS_VERBOSE) << "Audio track paused";
     }
   }
   AVPRender::Pause();
@@ -229,7 +229,7 @@ void AVPAudioRender::Resume() {
       if (audio_track_started_) {
         status_t result = audio_track_->Start();
         if (result == OK) {
-          AVE_LOG(LS_INFO) << "Audio track resumed";
+          AVE_LOG(LS_VERBOSE) << "Audio track resumed";
           if (IsCompressedOutputLocked()) {
             MaybeScheduleCompressedPositionPollLocked();
           }
@@ -272,7 +272,7 @@ void AVPAudioRender::Flush() {
 
     if (audio_track_) {
       audio_track_->Flush();
-      AVE_LOG(LS_INFO) << "Audio track flushed";
+      AVE_LOG(LS_VERBOSE) << "Audio track flushed";
     }
   }
   AVPRender::Flush();
@@ -469,9 +469,10 @@ uint64_t AVPAudioRender::RenderFrameInternal(
     if (!is_compressed && master_stream_) {
       MaybeUpdatePcmSyncAnchorOnStallLocked();
     }
-    AVE_LOG(LS_INFO) << "RenderFrameInternal[AUDIO]: write stalled, "
-                     << "consumed_this_call=" << consumed_frame_this_call
-                     << ", retry in 5ms";
+    // Enable temporarily when debugging audio writes or AV sync.
+    // AVE_LOG(LS_INFO) << "RenderFrameInternal[AUDIO]: write stalled, "
+    //                  << "consumed_this_call=" << consumed_frame_this_call
+    //                  << ", retry in 5ms";
     return 5000;
   } else {
     // Write error — drop the frame to avoid stalling the pipeline
@@ -539,7 +540,7 @@ status_t AVPAudioRender::StartAudioTrackLocked(const char* reason) {
   status_t result = audio_track_->Start();
   if (result == OK) {
     audio_track_started_ = true;
-    AVE_LOG(LS_INFO) << "Audio track started: " << reason;
+    AVE_LOG(LS_VERBOSE) << "Audio track started: " << reason;
     if (IsCompressedOutputLocked()) {
       MaybeScheduleCompressedPositionPollLocked();
     }
@@ -582,10 +583,11 @@ void AVPAudioRender::MaybeStartCompressedTrackLocked(
     return;
   }
 
-  AVE_LOG(LS_INFO) << "Starting compressed track after preroll_ms="
-                   << preroll_us / 1000
-                   << " backpressured=" << sink_backpressured;
-  StartAudioTrackLocked("compressed preroll");
+  if (StartAudioTrackLocked("compressed preroll") == OK) {
+    AVE_LOG(LS_INFO) << "Compressed audio track started: preroll_ms="
+                     << preroll_us / 1000
+                     << " backpressured=" << sink_backpressured;
+  }
 }
 
 void AVPAudioRender::MaybeScheduleCompressedPositionPollLocked(
@@ -623,7 +625,7 @@ status_t AVPAudioRender::CreateAudioTrack() {
     return UNKNOWN_ERROR;
   }
 
-  AVE_LOG(LS_INFO) << "CreateAudioTrack: creating audio track object";
+  AVE_LOG(LS_VERBOSE) << "CreateAudioTrack: creating audio track object";
   audio_track_ = audio_device_->CreateAudioTrack();
   if (!audio_track_) {
     AVE_LOG(LS_ERROR) << "Failed to create audio track";
@@ -631,12 +633,13 @@ status_t AVPAudioRender::CreateAudioTrack() {
   }
 
   // Open the audio track with current configuration
-  AVE_LOG(LS_INFO) << "CreateAudioTrack: calling Open() with sr="
-                   << current_audio_config_.sample_rate << " ch="
-                   << static_cast<int>(current_audio_config_.channel_layout)
-                   << " fmt=" << static_cast<int>(current_audio_config_.format);
+  AVE_LOG(LS_VERBOSE) << "CreateAudioTrack: calling Open() with sr="
+                      << current_audio_config_.sample_rate << " ch="
+                      << static_cast<int>(current_audio_config_.channel_layout)
+                      << " fmt="
+                      << static_cast<int>(current_audio_config_.format);
   status_t result = audio_track_->Open(current_audio_config_);
-  AVE_LOG(LS_INFO) << "CreateAudioTrack: Open() returned " << result;
+  AVE_LOG(LS_VERBOSE) << "CreateAudioTrack: Open() returned " << result;
   if (result != OK) {
     AVE_LOG(LS_ERROR) << "Failed to open audio track, error: " << result;
     audio_track_.reset();
@@ -647,7 +650,7 @@ status_t AVPAudioRender::CreateAudioTrack() {
   supports_playback_rate_ = SupportsPlaybackRateChange();
   supports_timestamp_ = true;  // Assume timestamp support for now
 
-  AVE_LOG(LS_INFO)
+  AVE_LOG(LS_VERBOSE)
       << "Audio track created successfully, supports_playback_rate: "
       << supports_playback_rate_;
 
@@ -665,7 +668,7 @@ void AVPAudioRender::DestroyAudioTrack() {
     audio_track_->Close();
     audio_track_.reset();
     last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
-    AVE_LOG(LS_INFO) << "Audio track destroyed";
+    AVE_LOG(LS_VERBOSE) << "Audio track destroyed";
   }
 }
 
@@ -964,12 +967,12 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
       !passthrough_position_started_) {
     if (last_position_log_time_us_ == 0 ||
         current_sys_time_us - last_position_log_time_us_ >= 500000) {
-      AVE_LOG(LS_INFO) << "Offload position: waiting for playout start"
-                       << " start_pts_ms="
-                       << (passthrough_media_start_pts_valid_
-                               ? passthrough_media_start_pts_us_ / 1000
-                               : -1)
-                       << " played_frames=0";
+      AVE_LOG(LS_VERBOSE) << "Offload position: waiting for playout start"
+                          << " start_pts_ms="
+                          << (passthrough_media_start_pts_valid_
+                                  ? passthrough_media_start_pts_us_ / 1000
+                                  : -1)
+                          << " played_frames=0";
       last_position_log_time_us_ = current_sys_time_us;
     }
     return;
@@ -1000,8 +1003,9 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
                           << ts.framePosition
                           << " media_pts_ms=" << heard_pts_us / 1000;
     } else {
-      AVE_LOG(LS_INFO) << "Offload position: played_frames=" << ts.framePosition
-                       << " media_pts_ms=" << heard_pts_us / 1000;
+      AVE_LOG(LS_VERBOSE) << "Offload position: played_frames="
+                          << ts.framePosition
+                          << " media_pts_ms=" << heard_pts_us / 1000;
     }
     last_position_log_time_us_ = current_sys_time_us;
   }
