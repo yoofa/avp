@@ -35,7 +35,7 @@ using ave::base::net::HTTPProvider;
  *
  * ALWAYS_PCM:          Always decode to PCM (default, current behavior).
  * PREFER_PASSTHROUGH:  Try passthrough if device supports it, fall back to PCM.
- * AUTO:                Let the player decide based on device capabilities.
+ * AUTO:                Try Dolby/DTS passthrough only if the device supports it.
  */
 enum class AudioPassthroughPolicy : uint8_t {
   ALWAYS_PCM = 0,

@@ -14,6 +14,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import io.github.yoofa.AveConfig;
+import io.github.yoofa.Logging;
 import io.github.yoofa.avp.AvpPlayer;
 import io.github.yoofa.avp.SeekMode;
 
@@ -118,9 +119,10 @@ public class PlayerActivity extends Activity {
             player =
                     new AvpPlayer.Builder()
                             .setHttpProvider(new OkHttpHttpProvider(this))
-                            .setAudioPassthroughPolicy(AvpPlayer.PASSTHROUGH_PREFER_PASSTHROUGH)
+                            .setAudioPassthroughPolicy(AvpPlayer.PASSTHROUGH_AUTO)
                             .setAudioOnly(audioOnly)
                             .build();
+            Logging.enableLogToDebugOutput(Logging.Severity.LS_VERBOSE);
             // AvpPlayer's class initialization loads libavp_android. Configure
             // native diagnostics only after that library is available.
             AveConfig.setDemuxerLogsEnabled(ENABLE_AVP_DIAGNOSTICS);

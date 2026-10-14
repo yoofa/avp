@@ -635,8 +635,17 @@ bool AvPlayer::ShouldUsePassthrough(
     return true;
   }
 
-  // AUTO: use passthrough only if device confirms support
   if (passthrough_policy_ == AudioPassthroughPolicy::AUTO) {
+    // Keep AAC and other formats on the PCM path in automatic mode.
+    switch (audio_format) {
+      case media::AUDIO_FORMAT_AC3:
+      case media::AUDIO_FORMAT_E_AC3:
+      case media::AUDIO_FORMAT_DOLBY_TRUEHD:
+      case media::AUDIO_FORMAT_DTS:
+        break;
+      default:
+        return false;
+    }
     if (!audio_device_) {
       AVE_LOG(LS_INFO) << "ShouldUsePassthrough: AUTO but no audio device";
       return false;
