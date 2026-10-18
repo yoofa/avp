@@ -423,6 +423,7 @@ public class AvpPlayer {
     public static final int PASSTHROUGH_ALWAYS_PCM = 0;
 
     public static final int PASSTHROUGH_PREFER_PASSTHROUGH = 1;
+
     /** Enables passthrough for supported Dolby and DTS formats only. */
     public static final int PASSTHROUGH_AUTO = 2;
 

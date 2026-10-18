@@ -65,6 +65,13 @@ class IAVSyncController {
                             int64_t sys_time_us,
                             int64_t max_media_time_us) = 0;
 
+  // Adopt a new clock observation while preserving the published clock floor.
+  virtual void Reanchor(int64_t media_pts_us,
+                        int64_t sys_time_us,
+                        int64_t max_media_time_us) {
+    UpdateAnchor(media_pts_us, sys_time_us, max_media_time_us);
+  }
+
   /**
    * @brief Get the current master clock time (media time in microseconds).
    * @return The current master clock time in microseconds.

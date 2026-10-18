@@ -5,7 +5,9 @@
  * Distributed under terms of the GPLv2 license.
  */
 #include <algorithm>
+#include <cmath>
 
+#include "base/ave_config.h"
 #include "base/logging.h"
 #include "base/time_utils.h"
 
@@ -50,7 +52,8 @@ void AVSyncControllerImpl::UpdateAnchor(int64_t media_pts_us,
       // New anchor would move the clock backwards — skip anchor update.
       max_media_time_us_ =
           std::max({media_pts_us, max_media_time_us, max_media_time_us_});
-      AVE_LOG(base::LS_VERBOSE)
+      AVE_LOG_IF(base::LS_VERBOSE,
+                 base::AveConfig::GetInstance().render_sync_logs_enabled())
           << "UpdateAnchor SKIPPED: media_pts_us=" << media_pts_us
           << " < current_clock=" << current_clock
           << " max_media=" << max_media_time_us_;
@@ -63,7 +66,8 @@ void AVSyncControllerImpl::UpdateAnchor(int64_t media_pts_us,
   max_media_time_us_ =
       std::max({media_pts_us, max_media_time_us, max_media_time_us_});
 
-  AVE_LOG(base::LS_VERBOSE)
+  AVE_LOG_IF(base::LS_VERBOSE,
+             base::AveConfig::GetInstance().render_sync_logs_enabled())
       << "UpdateAnchor SET: anchor_media=" << anchor_media_pts_us_
       << " anchor_sys=" << anchor_sys_time_us_
       << " max_media=" << max_media_time_us_;
@@ -75,41 +79,65 @@ void AVSyncControllerImpl::UpdateAnchor(int64_t media_pts_us,
   }
 }
 
+void AVSyncControllerImpl::Reanchor(int64_t media_pts_us,
+                                    int64_t sys_time_us,
+                                    int64_t max_media_time_us) {
+  std::scoped_lock lock(mutex_);
+  const int64_t now_us = GetCurrentSystemTimeUs();
+  const int64_t current_pts_us = GetMasterClockLocked(now_us);
+  const int64_t reference_time_us = paused_ ? sys_time_us : now_us;
+  const int64_t elapsed_us =
+      std::max<int64_t>(0, reference_time_us - sys_time_us);
+  const int64_t observed_pts_us =
+      media_pts_us + static_cast<int64_t>(static_cast<double>(elapsed_us) *
+                                          double{playback_rate_});
+
+  anchor_media_pts_us_ = max_media_time_us_ == -1
+                             ? observed_pts_us
+                             : std::max(current_pts_us, observed_pts_us);
+  anchor_sys_time_us_ = reference_time_us;
+  if (playback_rate_ > 0.0f) {
+    // The new clock line reaches the current position at this future time.
+    // Keep returning the current position until then.
+    const int64_t lag_us = anchor_media_pts_us_ - observed_pts_us;
+    anchor_sys_time_us_ += static_cast<int64_t>(
+        std::ceil(static_cast<double>(lag_us) / double{playback_rate_}));
+  }
+  max_media_time_us_ =
+      std::max({anchor_media_pts_us_, max_media_time_us, max_media_time_us_});
+  if (paused_) {
+    pause_media_pts_us_ = anchor_media_pts_us_;
+    pause_sys_time_us_ = reference_time_us;
+  }
+  AVE_LOG_IF(base::LS_INFO,
+             base::AveConfig::GetInstance().render_sync_logs_enabled())
+      << "Reanchor: previous_clock_us=" << current_pts_us
+      << " observed_pts_us=" << observed_pts_us
+      << " anchor_pts_us=" << anchor_media_pts_us_
+      << " hold_us=" << anchor_sys_time_us_ - reference_time_us
+      << " max_media_time_us=" << max_media_time_us_ << " paused=" << paused_;
+}
+
 int64_t AVSyncControllerImpl::GetMasterClock() const {
   std::scoped_lock lock(mutex_);
+  return GetMasterClockLocked(GetCurrentSystemTimeUs());
+}
 
+int64_t AVSyncControllerImpl::GetMasterClockLocked(int64_t now_us) const {
   if (max_media_time_us_ == -1) {
     return 0;
   }
-
-  // For audio clock (default)
   if (paused_) {
     return pause_media_pts_us_;
   }
 
-  if (clock_type_ == ClockType::kSystem) {
-    // For system clock, return elapsed time since start
-    const int64_t now_us = GetCurrentSystemTimeUs();
-    int64_t delta = now_us - anchor_sys_time_us_;
-    if (delta < 0) {
-      delta = 0;
-    }
-    return anchor_media_pts_us_ +
-           static_cast<int64_t>(static_cast<float>(delta) * playback_rate_);
-  }
-
-  // Get current system time in microseconds
-  const int64_t now_us = GetCurrentSystemTimeUs();
-  int64_t delta = now_us - anchor_sys_time_us_;
-  if (delta < 0) {
-    delta = 0;
-  }
-
-  const int64_t current_media_time =
+  const int64_t delta = std::max<int64_t>(0, now_us - anchor_sys_time_us_);
+  const int64_t media_time_us =
       anchor_media_pts_us_ +
-      static_cast<int64_t>(static_cast<float>(delta) * playback_rate_);
-
-  return std::min(current_media_time, max_media_time_us_);
+      static_cast<int64_t>(static_cast<double>(delta) * double{playback_rate_});
+  return clock_type_ == ClockType::kAudio
+             ? std::min(media_time_us, max_media_time_us_)
+             : media_time_us;
 }
 
 void AVSyncControllerImpl::SetPlaybackRate(float rate) {
@@ -140,13 +168,7 @@ void AVSyncControllerImpl::Pause() {
   if (!paused_) {
     // Record the pause anchor
     pause_sys_time_us_ = GetCurrentSystemTimeUs();
-    int64_t delta = pause_sys_time_us_ - anchor_sys_time_us_;
-    if (delta < 0) {
-      delta = 0;
-    }
-    pause_media_pts_us_ =
-        anchor_media_pts_us_ +
-        static_cast<int64_t>(static_cast<float>(delta) * playback_rate_);
+    pause_media_pts_us_ = GetMasterClockLocked(pause_sys_time_us_);
     paused_ = true;
   }
 }
@@ -156,7 +178,8 @@ void AVSyncControllerImpl::Resume() {
   if (paused_) {
     const int64_t now_us = GetCurrentSystemTimeUs();
     // Adjust anchor to account for pause duration
-    anchor_sys_time_us_ = now_us;
+    anchor_sys_time_us_ =
+        now_us + std::max<int64_t>(0, anchor_sys_time_us_ - pause_sys_time_us_);
     anchor_media_pts_us_ = pause_media_pts_us_;
     paused_ = false;
   }

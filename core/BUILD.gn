@@ -64,6 +64,7 @@ ave_library("avsync_controller") {
   ]
   deps = [
     "../api:player_interface",
+    "//base:ave_config",
     "//base:timeutils",
   ]
 }

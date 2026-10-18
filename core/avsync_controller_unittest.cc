@@ -289,6 +289,28 @@ TEST_F(AVSyncControllerTest, UpdateAnchorDuringPause) {
   EXPECT_GT(current_time, media_pts2);
 }
 
+TEST_F(AVSyncControllerTest, ReanchorHoldsClockUntilObservationCatchesUp) {
+  controller_->SetCurrentTime(1000000);
+  controller_->UpdateAnchor(100000, 1000000, 1000000);
+  controller_->AdvanceTime(100000);
+  // The observation is 20 ms old and 100 ms behind at the time of handoff.
+  controller_->Reanchor(80000, 1080000, 1000000);
+  EXPECT_EQ(controller_->GetMasterClock(), 200000);
+
+  controller_->AdvanceTime(40000);
+  controller_->UpdateAnchor(140000, 1140000, 1000000);
+  EXPECT_EQ(controller_->GetMasterClock(), 200000);
+
+  controller_->Pause();
+  controller_->AdvanceTime(300000);
+  controller_->Resume();
+  controller_->AdvanceTime(60000);
+  EXPECT_EQ(controller_->GetMasterClock(), 200000);
+
+  controller_->AdvanceTime(20000);
+  EXPECT_EQ(controller_->GetMasterClock(), 220000);
+}
+
 TEST_F(AVSyncControllerTest, MaxMediaTimeLimit) {
   const int64_t media_pts = 1000000;
   const int64_t sys_time = 5000000;

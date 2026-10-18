@@ -175,10 +175,16 @@ class AVPAudioRender : public AVPRender {
       size_t requested_size) REQUIRES(mutex_);
   void UpdateCompressedSyncAnchorLocked(int64_t frame_end_pts_us)
       REQUIRES(mutex_);
-  void UpdatePcmSyncAnchorLocked(int64_t frame_pts_us, int64_t frame_end_pts_us)
-      REQUIRES(mutex_);
+  void UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
+                                 int64_t frame_end_pts_us,
+                                 bool end_of_stream = false) REQUIRES(mutex_);
   bool ReadAudioTimestampLocked(media::AudioTimestamp& timestamp)
       REQUIRES(mutex_);
+  void PublishTimestampAnchorLocked(
+      media::AudioTimestampQuality previous_quality,
+      int64_t heard_pts_us,
+      int64_t now_us,
+      int64_t end_pts_us) REQUIRES(mutex_);
   void MaybeUpdatePcmSyncAnchorOnStallLocked() REQUIRES(mutex_);
   void MaybeScheduleCompressedPositionPollLocked(uint32_t delay_us = 10000)
       REQUIRES(mutex_);
@@ -232,6 +238,7 @@ class AVPAudioRender : public AVPRender {
   // so the audio master clock continues to advance without polling overhead.
   int64_t pcm_media_start_pts_us_ GUARDED_BY(mutex_){0};
   int64_t pcm_last_written_end_pts_us_ GUARDED_BY(mutex_){0};
+  int64_t pcm_timestamp_wait_start_us_ GUARDED_BY(mutex_){0};
   int64_t pcm_last_position_poll_time_us_ GUARDED_BY(mutex_){0};
   bool pcm_media_start_pts_valid_ GUARDED_BY(mutex_){false};
 };

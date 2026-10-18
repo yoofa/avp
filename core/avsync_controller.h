@@ -34,6 +34,10 @@ class AVSyncControllerImpl : public IAVSyncController {
    */
   int64_t GetMasterClock() const override;
 
+  void Reanchor(int64_t media_pts_us,
+                int64_t sys_time_us,
+                int64_t max_media_time_us) override;
+
   /**
    * @copydoc IAVSyncController::SetPlaybackRate
    */
@@ -78,6 +82,8 @@ class AVSyncControllerImpl : public IAVSyncController {
   virtual int64_t GetCurrentSystemTimeUs() const;
 
  private:
+  int64_t GetMasterClockLocked(int64_t now_us) const;
+
   mutable std::mutex mutex_;
   int64_t anchor_media_pts_us_;
   int64_t anchor_sys_time_us_;

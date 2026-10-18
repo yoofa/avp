@@ -25,6 +25,7 @@ namespace player {
 namespace {
 constexpr int64_t kCompressedStartPrerollUs = 250000;
 constexpr int64_t kPcmPositionPollIntervalUs = 20000;
+constexpr int64_t kPcmTimestampStartupWaitUs = 1500000;
 
 const char* TimestampQualityName(media::AudioTimestampQuality quality) {
   switch (quality) {
@@ -667,6 +668,8 @@ void AVPAudioRender::DestroyAudioTrack() {
     passthrough_position_poll_pending_ = false;
     audio_track_->Close();
     audio_track_.reset();
+    pcm_media_start_pts_valid_ = false;
+    pcm_last_written_end_pts_us_ = 0;
     last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
     AVE_LOG(LS_VERBOSE) << "Audio track destroyed";
   }
@@ -847,7 +850,7 @@ void AVPAudioRender::UpdateSyncAnchor(
     return;
   }
 
-  UpdatePcmSyncAnchorLocked(frame_pts_us, frame_end_pts_us);
+  UpdatePcmSyncAnchorLocked(frame_pts_us, frame_end_pts_us, frame->eos());
 }
 
 bool AVPAudioRender::ReadAudioTimestampLocked(
@@ -861,7 +864,8 @@ bool AVPAudioRender::ReadAudioTimestampLocked(
                           timestamp.quality == Quality::PRECISE);
   const Quality quality = available ? timestamp.quality : Quality::UNKNOWN;
   if (last_timestamp_quality_ != quality) {
-    AVE_LOG(LS_INFO)
+    AVE_LOG_IF(LS_INFO,
+               base::AveConfig::GetInstance().render_sync_logs_enabled())
         << "Audio timestamp quality changed: "
         << TimestampQualityName(last_timestamp_quality_) << " -> "
         << TimestampQualityName(quality)
@@ -880,34 +884,50 @@ bool AVPAudioRender::ReadAudioTimestampLocked(
 }
 
 void AVPAudioRender::UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
-                                               int64_t frame_end_pts_us) {
+                                               int64_t frame_end_pts_us,
+                                               bool end_of_stream) {
   if (!GetAVSyncController()) {
     return;
   }
 
+  pcm_last_position_poll_time_us_ = base::TimeMicros();
   if (!pcm_media_start_pts_valid_) {
     pcm_media_start_pts_us_ = frame_pts_us;
     pcm_media_start_pts_valid_ = true;
+    pcm_timestamp_wait_start_us_ = pcm_last_position_poll_time_us_;
   }
   pcm_last_written_end_pts_us_ =
       std::max(pcm_last_written_end_pts_us_, frame_end_pts_us);
-  pcm_last_position_poll_time_us_ = base::TimeMicros();
 
+  using Quality = media::AudioTimestampQuality;
+  const auto previous_quality = last_timestamp_quality_;
   media::AudioTimestamp timestamp{};
   if (current_audio_config_.sample_rate > 0 &&
-      ReadAudioTimestampLocked(timestamp)) {
+      ReadAudioTimestampLocked(timestamp) &&
+      (pcm_timestamp_wait_start_us_ == 0 ||
+       timestamp.quality == Quality::PRECISE || timestamp.framePosition > 0)) {
     const int64_t now_us = base::TimeMicros();
     const int64_t heard_pts_us =
         std::min(pcm_media_start_pts_us_ +
                      GetPlayoutPositionUs(timestamp, now_us,
                                           current_audio_config_.sample_rate),
                  pcm_last_written_end_pts_us_);
-    GetAVSyncController()->UpdateAnchor(heard_pts_us, now_us,
-                                        pcm_last_written_end_pts_us_);
+    PublishTimestampAnchorLocked(
+        pcm_timestamp_wait_start_us_ != 0 ? Quality::UNKNOWN : previous_quality,
+        heard_pts_us, now_us, pcm_last_written_end_pts_us_);
+    pcm_timestamp_wait_start_us_ = 0;
     return;
   }
 
-  int64_t current_sys_time_us = base::TimeMicros();
+  const int64_t current_sys_time_us = base::TimeMicros();
+  // Writes may fill the sink long before it presents any audio.
+  if (pcm_timestamp_wait_start_us_ != 0 && !end_of_stream &&
+      current_sys_time_us - pcm_timestamp_wait_start_us_ <
+          kPcmTimestampStartupWaitUs) {
+    return;
+  }
+  pcm_timestamp_wait_start_us_ = 0;
+
   int64_t buffer_latency_us =
       audio_track_ ? audio_track_->GetBufferDurationInUs() : 0;
 
@@ -929,6 +949,21 @@ void AVPAudioRender::UpdatePcmSyncAnchorLocked(int64_t frame_pts_us,
       << " latency_us=" << buffer_latency_us;
   GetAVSyncController()->UpdateAnchor(heard_pts_us, current_sys_time_us,
                                       pcm_last_written_end_pts_us_);
+}
+
+void AVPAudioRender::PublishTimestampAnchorLocked(
+    media::AudioTimestampQuality previous_quality,
+    int64_t heard_pts_us,
+    int64_t now_us,
+    int64_t end_pts_us) {
+  using Quality = media::AudioTimestampQuality;
+  if (previous_quality == Quality::UNKNOWN ||
+      (previous_quality == Quality::ESTIMATED &&
+       last_timestamp_quality_ == Quality::PRECISE)) {
+    GetAVSyncController()->Reanchor(heard_pts_us, now_us, end_pts_us);
+  } else {
+    GetAVSyncController()->UpdateAnchor(heard_pts_us, now_us, end_pts_us);
+  }
 }
 
 void AVPAudioRender::MaybeUpdatePcmSyncAnchorOnStallLocked() {
@@ -959,6 +994,7 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
     frame_end_pts_us = passthrough_last_written_end_pts_us_;
   }
 
+  const auto previous_quality = last_timestamp_quality_;
   media::AudioTimestamp ts{};
   const bool have_position = ReadAudioTimestampLocked(ts);
   const int64_t current_sys_time_us = base::TimeMicros();
@@ -967,12 +1003,14 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
       !passthrough_position_started_) {
     if (last_position_log_time_us_ == 0 ||
         current_sys_time_us - last_position_log_time_us_ >= 500000) {
-      AVE_LOG(LS_VERBOSE) << "Offload position: waiting for playout start"
-                          << " start_pts_ms="
-                          << (passthrough_media_start_pts_valid_
-                                  ? passthrough_media_start_pts_us_ / 1000
-                                  : -1)
-                          << " played_frames=0";
+      AVE_LOG_IF(LS_VERBOSE,
+                 base::AveConfig::GetInstance().render_sync_logs_enabled())
+          << "Offload position: waiting for playout start"
+          << " start_pts_ms="
+          << (passthrough_media_start_pts_valid_
+                  ? passthrough_media_start_pts_us_ / 1000
+                  : -1)
+          << " played_frames=0";
       last_position_log_time_us_ = current_sys_time_us;
     }
     return;
@@ -982,6 +1020,7 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
     return;
   }
 
+  const bool first_position = !passthrough_position_started_;
   passthrough_position_started_ = true;
   const int64_t played_duration_us = GetPlayoutPositionUs(
       ts, current_sys_time_us, current_audio_config_.sample_rate);
@@ -993,8 +1032,9 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
     heard_pts_us = frame_end_pts_us;
   }
 
-  GetAVSyncController()->UpdateAnchor(heard_pts_us, current_sys_time_us,
-                                      frame_end_pts_us);
+  PublishTimestampAnchorLocked(
+      first_position ? media::AudioTimestampQuality::UNKNOWN : previous_quality,
+      heard_pts_us, current_sys_time_us, frame_end_pts_us);
 
   if (last_position_log_time_us_ == 0 ||
       current_sys_time_us - last_position_log_time_us_ >= 500000) {
@@ -1003,9 +1043,10 @@ void AVPAudioRender::UpdateCompressedSyncAnchorLocked(
                           << ts.framePosition
                           << " media_pts_ms=" << heard_pts_us / 1000;
     } else {
-      AVE_LOG(LS_VERBOSE) << "Offload position: played_frames="
-                          << ts.framePosition
-                          << " media_pts_ms=" << heard_pts_us / 1000;
+      AVE_LOG_IF(LS_VERBOSE,
+                 base::AveConfig::GetInstance().render_sync_logs_enabled())
+          << "Offload position: played_frames=" << ts.framePosition
+          << " media_pts_ms=" << heard_pts_us / 1000;
     }
     last_position_log_time_us_ = current_sys_time_us;
   }

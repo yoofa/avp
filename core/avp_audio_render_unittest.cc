@@ -24,6 +24,20 @@ namespace player {
 
 namespace {
 
+class ScopedAudioTestClock : public base::ClockInterface {
+ public:
+  ScopedAudioTestClock() : previous_clock_(base::SetClockForTesting(this)) {}
+  ~ScopedAudioTestClock() override {
+    base::SetClockForTesting(previous_clock_);
+  }
+  int64_t TimeNanos() const override { return time_ns; }
+
+  int64_t time_ns = 1000000000;
+
+ private:
+  base::ClockInterface* const previous_clock_;
+};
+
 // Mock AudioTrack for testing
 class MockAudioTrack : public media::AudioTrack {
  public:
@@ -349,11 +363,25 @@ TEST_F(AVPAudioRenderTest, RenderAudioFrame) {
   mock_task_runner_factory_->runner()->AdvanceTimeUs(1000);
   mock_task_runner_factory_->runner()->RunDueTasks();
 
-  // Check that the sync controller was updated (since this is a master stream)
+  ASSERT_NE(mock_audio_device_->last_track(), nullptr);
+  EXPECT_GT(mock_audio_device_->last_track()->GetBytesWritten(), 0u);
+  EXPECT_EQ(mock_avsync_controller_->GetUpdateCount(), 0);
+
+  mock_audio_device_->last_track()->SetPosition(0);
+  audio_render_->RenderFrame(CreateTestAudioFrame(24220));
+  mock_task_runner_factory_->runner()->AdvanceTimeUs(30000);
+  mock_task_runner_factory_->runner()->RunDueTasks();
+  EXPECT_EQ(mock_avsync_controller_->GetUpdateCount(), 0);
+
+  mock_audio_device_->last_track()->SetPosition(1);
+  audio_render_->RenderFrame(CreateTestAudioFrame(47440));
+  mock_task_runner_factory_->runner()->AdvanceTimeUs(60000);
+  mock_task_runner_factory_->runner()->RunDueTasks();
   EXPECT_GT(mock_avsync_controller_->GetUpdateCount(), 0);
 }
 
-TEST_F(AVPAudioRenderTest, PcmAnchorUsesReportedBufferDuration) {
+TEST_F(AVPAudioRenderTest, PcmAnchorUsesReportedBufferDurationAfterTimeout) {
+  ScopedAudioTestClock clock;
   media::audio_config_t config = media::DefaultAudioConfig;
   config.sample_rate = 44100;
   config.channel_layout = media::CHANNEL_LAYOUT_STEREO;
@@ -369,7 +397,14 @@ TEST_F(AVPAudioRenderTest, PcmAnchorUsesReportedBufferDuration) {
   mock_task_runner_factory_->runner()->AdvanceTimeUs(1000);
   mock_task_runner_factory_->runner()->RunDueTasks();
 
-  EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), 923'220);
+  EXPECT_EQ(mock_avsync_controller_->GetUpdateCount(), 0);
+
+  clock.time_ns += 1'500'000'000;
+  audio_render_->RenderFrame(CreateTestAudioFrame(1'023'220));
+  mock_task_runner_factory_->runner()->AdvanceTimeUs(30000);
+  mock_task_runner_factory_->runner()->RunDueTasks();
+
+  EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), 946'440);
 }
 
 TEST_F(AVPAudioRenderTest, NonMasterStream) {
@@ -413,8 +448,10 @@ TEST_F(AVPAudioRenderTest, FormatChangeDetection) {
   mock_task_runner_factory_->runner()->AdvanceTimeUs(1000);
   mock_task_runner_factory_->runner()->RunDueTasks();
 
-  // Both frames should be processed
-  EXPECT_GT(mock_avsync_controller_->GetUpdateCount(), 0);
+  ASSERT_NE(mock_audio_device_->last_track(), nullptr);
+  EXPECT_EQ(mock_audio_device_->last_track()->GetBytesWritten(),
+            frame1->size() + frame2->size());
+  EXPECT_EQ(mock_avsync_controller_->GetUpdateCount(), 0);
 }
 
 TEST_F(AVPAudioRenderTest, WritesRawAacOffloadFrameUnchanged) {

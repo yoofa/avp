@@ -301,9 +301,11 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
             : -1;
     const int64_t master_clock_us =
         frame_pts_us >= 0 ? frame_pts_us + late_us : -1;
-    AVE_LOG(LS_VERBOSE) << "OnRenderTask: video frame pts=" << frame_pts_us
-                        << " late_us=" << late_us
-                        << " rendered_count=" << frames_rendered_count_;
+    AVE_LOG_IF(LS_VERBOSE,
+               base::AveConfig::GetInstance().render_sync_logs_enabled())
+        << "OnRenderTask: video frame pts=" << frame_pts_us
+        << " late_us=" << late_us
+        << " rendered_count=" << frames_rendered_count_;
     if (!preview_ && sync_enabled_ && late_us > kVideoDropThresholdUs &&
         frames_rendered_count_ > 0) {
       // too late, drop the frame (only after at least one frame was rendered)
@@ -312,8 +314,6 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
           << "RenderSync video: action=drop pts_us=" << frame_pts_us
           << " master_clock_us=" << master_clock_us << " late_us=" << late_us
           << " queue_size=" << frame_queue_.size();
-      AVE_LOG(LS_VERBOSE) << "OnRenderTask: dropping video frame pts="
-                          << frame_pts_us;
       ReleaseFrame(entry, false);
       frame_queue_.pop();
       queue_cond_.notify_all();
