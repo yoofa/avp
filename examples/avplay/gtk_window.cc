@@ -247,6 +247,12 @@ class GtkExListener : public ave::player::Player::Listener {
     g_idle_add(QuitGtkMain, nullptr);
   }
 
+  void OnDataSourceSet(ave::status_t result) override {
+    if (result != ave::OK) {
+      OnError(result);
+    }
+  }
+
   bool failed() const { return failed_.load(); }
 
  private:
@@ -258,6 +264,7 @@ class GtkExListener : public ave::player::Player::Listener {
 }  // namespace ave
 
 void gtk_main_avplay(const std::string& url,
+                     std::shared_ptr<ave::player::Player> player,
                      std::shared_ptr<ave::player::Player::Listener> listener) {
   int fake_argc = 0;
   gtk_init(&fake_argc, nullptr);
@@ -265,16 +272,14 @@ void gtk_main_avplay(const std::string& url,
   std::unique_ptr<GtkWnd> gtkWindow(std::make_unique<GtkWnd>());
   gtkWindow->create();
 
-  auto player = ave::player::Player::Builder().build();
   auto gtk_listener = std::make_shared<ave::player::GtkExListener>(listener);
-  AVE_DCHECK(player->SetListener(gtk_listener) == ave::OK);
-  AVE_DCHECK(player->Init() == ave::OK);
+  AVE_CHECK(player->SetListener(gtk_listener) == ave::OK);
+  AVE_CHECK(player->Init() == ave::OK);
   gtkWindow->addVideoRender();
-  AVE_DCHECK(player->SetVideoRender(gtkWindow->videoRender()) == ave::OK);
-  AVE_DCHECK(player->SetDataSource(url.c_str(), {}) == ave::OK);
-  AVE_DCHECK(player->Prepare() == ave::OK);
-  sleep(2);
-  player->Start();
+  AVE_CHECK(player->SetVideoRender(gtkWindow->videoRender()) == ave::OK);
+  AVE_CHECK(player->SetDataSource(url.c_str(), {}) == ave::OK);
+  AVE_CHECK(player->Prepare() == ave::OK);
+  AVE_CHECK(player->Start() == ave::OK);
   gtk_main();
   if (!gtk_listener->failed()) {
     player->StopSync();

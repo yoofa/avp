@@ -7,14 +7,13 @@
 
 #include "av_play.h"
 
-#include <fcntl.h>
 #include <getopt.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
+#include <strings.h>
+
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -25,18 +24,23 @@
 #include "base/logging.h"
 #include "file_sink.h"
 
+#if defined(AVE_LINUX) && !defined(AVE_ANDROID)
+#include "base/net/http/curl_http_provider.h"
+#endif
+
 using ave::player::Player;
 using ave::player::YuvFileVideoRender;
 
-void printHelp() {
+void printHelp(int exit_code = 1) {
   std::cout
-      << "help:\n"
-         "  -f/--file <file>   : file to play\n"
+      << "Usage: avplay [options] <file-or-url>\n"
+         "  -f/--file <input>  : local path or URL\n"
+         "  -u/--url <url>     : file://, HTTP(S), or RTSP URL\n"
          "  -o/--output <base> : write video to <base>.yuv, play audio via\n"
          "                       ALSA/PulseAudio (no display needed)\n"
-         "  -d/--duration <s>  : stop after <s> seconds (default: full)\n"
+         "  -d/--duration <s> : headless timeout in seconds (default: 40)\n"
          "  -h/--help\n";
-  exit(1);
+  exit(exit_code);
 }
 
 class ExListener : public Player::Listener {
@@ -50,6 +54,12 @@ class ExListener : public Player::Listener {
   void OnError(ave::status_t error) override {
     std::cout << "onError: " << error << std::endl;
     SignalTerminal(true);
+  }
+
+  void OnDataSourceSet(ave::status_t result) override {
+    if (result != ave::OK) {
+      OnError(result);
+    }
   }
 
   bool WaitForTerminal(std::chrono::seconds timeout) {
@@ -79,18 +89,21 @@ class ExListener : public Player::Listener {
 };
 
 int main(int argc, char* argv[]) {
-  std::string filename;
+  std::string input;
   std::string output_base;
   int duration_s = 0;
-  int choice = -1;
 
   while (true) {
-    static const std::array<struct option, 5> long_options = {
+    static const std::array<struct option, 6> long_options = {
         {{.name = "help", .has_arg = no_argument, .flag = nullptr, .val = 'h'},
          {.name = "file",
           .has_arg = required_argument,
           .flag = nullptr,
           .val = 'f'},
+         {.name = "url",
+          .has_arg = required_argument,
+          .flag = nullptr,
+          .val = 'u'},
          {.name = "output",
           .has_arg = required_argument,
           .flag = nullptr,
@@ -101,15 +114,18 @@ int main(int argc, char* argv[]) {
           .val = 'd'},
          {.name = nullptr, .has_arg = 0, .flag = nullptr, .val = 0}}};
 
-    int option_index = 0;
-    choice =
-        getopt_long(argc, argv, "hf:o:d:", long_options.data(), &option_index);
+    const int choice =
+        getopt_long(argc, argv, "hf:u:o:d:", long_options.data(), nullptr);
     if (choice == -1) {
       break;
     }
     switch (choice) {
       case 'f':
-        filename = std::string(optarg);
+      case 'u':
+        if (!input.empty()) {
+          printHelp();
+        }
+        input = optarg;
         break;
       case 'o':
         output_base = std::string(optarg);
@@ -118,6 +134,8 @@ int main(int argc, char* argv[]) {
         duration_s = std::atoi(optarg);
         break;
       case 'h':
+        printHelp(0);
+        break;
       case '?':
       default:
         printHelp();
@@ -125,14 +143,30 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  if (filename.empty()) {
+  if (input.empty() && optind < argc) {
+    input = argv[optind++];
+  }
+  if (input.empty() || optind != argc) {
     printHelp();
   }
 
   ave::base::LogMessage::LogToDebug(ave::base::LogSeverity::LS_INFO);
 
-  std::cout << "play file: " << filename << std::endl;
-  std::string url = std::string("file://") + filename;
+  const bool is_http = strncasecmp(input.c_str(), "http://", 7) == 0 ||
+                       strncasecmp(input.c_str(), "https://", 8) == 0;
+  const std::string url =
+      input.find("://") == std::string::npos ? "file://" + input : input;
+  Player::Builder builder;
+  if (is_http) {
+#if defined(AVE_LINUX) && !defined(AVE_ANDROID)
+    builder.setHttpProvider(
+        std::make_shared<ave::base::net::CurlHttpProvider>());
+#else
+    std::cerr << "HTTP(S) playback is supported by the Linux avplay build."
+              << std::endl;
+    return 1;
+#endif
+  }
 
   std::shared_ptr<ExListener> listener(std::make_shared<ExListener>());
 
@@ -149,15 +183,14 @@ int main(int argc, char* argv[]) {
     auto video_render = std::make_shared<YuvFileVideoRender>(yuv_path);
 
     // Use default system audio device (ALSA or PulseAudio).
-    std::shared_ptr<Player> player = Player::Builder().build();
+    std::shared_ptr<Player> player = builder.build();
 
-    AVE_DCHECK(player->SetListener(listener) == ave::OK);
-    AVE_DCHECK(player->Init() == ave::OK);
-    AVE_DCHECK(player->SetVideoRender(video_render) == ave::OK);
-    AVE_DCHECK(player->SetDataSource(url.c_str(), {}) == ave::OK);
-    AVE_DCHECK(player->Prepare() == ave::OK);
-    sleep(2);
-    player->Start();
+    AVE_CHECK(player->SetListener(listener) == ave::OK);
+    AVE_CHECK(player->Init() == ave::OK);
+    AVE_CHECK(player->SetVideoRender(video_render) == ave::OK);
+    AVE_CHECK(player->SetDataSource(url.c_str(), {}) == ave::OK);
+    AVE_CHECK(player->Prepare() == ave::OK);
+    AVE_CHECK(player->Start() == ave::OK);
 
     int wait_s = (duration_s > 0) ? duration_s : 40;
     std::cout << "Playing for up to " << wait_s << "s ..." << std::endl;
@@ -185,8 +218,9 @@ int main(int argc, char* argv[]) {
     // Late-include GTK only in display mode to avoid compile dependency issues
     // in headless mode. We rely on the gtk_window library being linked.
     extern void gtk_main_avplay(const std::string& url,
+                                std::shared_ptr<Player> player,
                                 std::shared_ptr<Player::Listener> listener);
-    gtk_main_avplay(url, listener);
+    gtk_main_avplay(url, builder.build(), listener);
     return listener->failed() ? 1 : 0;
 #else
     std::cerr << "Display mode not supported. Use -o for headless output."

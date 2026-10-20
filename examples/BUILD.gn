@@ -29,6 +29,7 @@ ave_executable("avplay") {
     deps += [
       ":gtk_window",
       "gtk",
+      "//base/net:curl_http",
     ]
   }
 }
