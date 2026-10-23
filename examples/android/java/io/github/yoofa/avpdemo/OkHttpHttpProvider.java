@@ -7,6 +7,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 import io.github.yoofa.avp.HttpConnection;
@@ -27,6 +28,7 @@ import java.net.ProtocolException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -68,7 +70,9 @@ public final class OkHttpHttpProvider implements HttpProvider {
     }
 
     private static final class StreamingConnection implements HttpConnection {
-        private static final int READ_BUFFER_SIZE = 32 * 1024;
+        // Keep enough data for audio and video reads to advance at different rates.
+        private static final int BLOCK_SIZE = 1024 * 1024;
+        private static final int CACHE_BLOCK_COUNT = 8;
         private static final int NETWORK_REQUEST_TIMEOUT_MS = 5_000;
 
         private final OkHttpClient baseClient;
@@ -77,11 +81,18 @@ public final class OkHttpHttpProvider implements HttpProvider {
         private String requestUri = "";
         private String mimeType = "";
         private String resolvedUri = "";
-        private long currentOffset = -1;
         private long totalSize = -1;
-        private Response response;
-        private ResponseBody responseBody;
-        private BufferedInputStream inputStream;
+        private final Block[] cache = new Block[CACHE_BLOCK_COUNT];
+
+        private static final class Block {
+            final byte[] data = new byte[BLOCK_SIZE];
+            long offset = -1;
+            int size;
+
+            boolean contains(long position) {
+                return offset >= 0 && position >= offset && position - offset < size;
+            }
+        }
 
         StreamingConnection(OkHttpClient baseClient, ConnectivityManager connectivityManager) {
             this.baseClient = baseClient;
@@ -125,7 +136,7 @@ public final class OkHttpHttpProvider implements HttpProvider {
 
         @Override
         public synchronized void disconnect() {
-            teardownConnectionLocked();
+            Arrays.fill(cache, null);
             headers.clear();
             requestUri = "";
             mimeType = "";
@@ -135,41 +146,32 @@ public final class OkHttpHttpProvider implements HttpProvider {
 
         @Override
         public synchronized byte[] readAt(long offset, int size) {
-            if (offset < 0 || size <= 0 || requestUri.isEmpty()) {
+            if (offset < 0
+                    || size <= 0
+                    || requestUri.isEmpty()
+                    || (totalSize >= 0 && offset >= totalSize)) {
                 return new byte[0];
             }
 
             try {
-                if (offset != currentOffset || inputStream == null) {
-                    seekToLocked(offset);
+                Block block = getCachedBlock(offset);
+                if (block == null) {
+                    block = fetchBlockLocked(offset - offset % BLOCK_SIZE);
+                    if (!block.contains(offset)
+                            && offset > block.offset
+                            && (totalSize < 0 || offset < totalSize)) {
+                        // Some servers cap 206 responses below the requested block size.
+                        block = fetchBlockLocked(offset);
+                    }
                 }
-
-                byte[] data = new byte[size];
-                int bytesRead = inputStream.read(data, 0, size);
-                if (bytesRead <= 0) {
+                if (!block.contains(offset)) {
                     return new byte[0];
                 }
-
-                currentOffset += bytesRead;
-                if (bytesRead == data.length) {
-                    return data;
-                }
-
-                byte[] truncated = new byte[bytesRead];
-                System.arraycopy(data, 0, truncated, 0, bytesRead);
-                return truncated;
+                int start = (int) (offset - block.offset);
+                int count = Math.min(size, block.size - start);
+                return Arrays.copyOfRange(block.data, start, start + count);
             } catch (IOException e) {
-                Log.w(
-                        TAG,
-                        "readAt failed: uri="
-                                + requestUri
-                                + " offset="
-                                + offset
-                                + " size="
-                                + size
-                                + " exception="
-                                + e);
-                teardownConnectionLocked();
+                Log.w(TAG, "readAt failed: offset=" + offset + " size=" + size, e);
                 return null;
             }
         }
@@ -179,9 +181,9 @@ public final class OkHttpHttpProvider implements HttpProvider {
             if (requestUri.isEmpty()) {
                 return -1;
             }
-            if (response == null) {
+            if (cache[0] == null) {
                 try {
-                    seekToLocked(0);
+                    fetchBlockLocked(0);
                 } catch (IOException e) {
                     Log.w(TAG, "getSize failed: uri=" + requestUri + " exception=" + e);
                     return -1;
@@ -195,9 +197,9 @@ public final class OkHttpHttpProvider implements HttpProvider {
             if (requestUri.isEmpty()) {
                 return "";
             }
-            if (response == null) {
+            if (cache[0] == null) {
                 try {
-                    seekToLocked(0);
+                    fetchBlockLocked(0);
                 } catch (IOException e) {
                     Log.w(TAG, "getMimeType failed: uri=" + requestUri + " exception=" + e);
                     return "application/octet-stream";
@@ -211,90 +213,143 @@ public final class OkHttpHttpProvider implements HttpProvider {
             return resolvedUri;
         }
 
-        private void teardownConnectionLocked() {
-            currentOffset = -1;
-            if (inputStream != null) {
-                try {
-                    inputStream.close();
-                } catch (IOException ignored) {
+        private Block getCachedBlock(long offset) {
+            for (int i = 0; i < cache.length; ++i) {
+                Block block = cache[i];
+                if (block != null && block.contains(offset)) {
+                    promoteBlock(block, i);
+                    return block;
                 }
-                inputStream = null;
             }
-            if (responseBody != null) {
-                responseBody.close();
-                responseBody = null;
-            }
-            if (response != null) {
-                response.close();
-                response = null;
-            }
+            return null;
         }
 
-        private void seekToLocked(long offset) throws IOException {
-            teardownConnectionLocked();
+        private void promoteBlock(Block block, int index) {
+            System.arraycopy(cache, 0, cache, 1, index);
+            cache[0] = block;
+        }
 
+        private Block fetchBlockLocked(long offset) throws IOException {
             Network network = getUsableNetwork();
             if (network != null && connectivityManager != null) {
                 boolean bound = connectivityManager.bindProcessToNetwork(network);
                 if (!bound) {
-                    Log.w(TAG, "seekTo: failed to bind process to selected network");
+                    Log.w(TAG, "fetchBlock: failed to bind process to selected network");
                 }
             }
-            OkHttpClient client = buildClientForNetwork(network);
 
             Request.Builder requestBuilder = new Request.Builder().url(requestUri);
             for (Map.Entry<String, String> entry : headers.entrySet()) {
                 requestBuilder.header(entry.getKey(), entry.getValue());
             }
-            if (!headers.containsKey("Accept-Encoding")) {
-                requestBuilder.header("Accept-Encoding", "identity");
-            }
-            if (offset > 0) {
-                requestBuilder.header("Range", "bytes=" + offset + "-");
-            }
+            long end = offset + Math.min(BLOCK_SIZE - 1L, Long.MAX_VALUE - offset);
+            requestBuilder.header("Accept-Encoding", "identity");
+            requestBuilder.header("Range", "bytes=" + offset + "-" + end);
 
-            Response openedResponse = client.newCall(requestBuilder.build()).execute();
-            ResponseBody openedBody = openedResponse.body();
-            if (openedBody == null) {
-                openedResponse.close();
-                throw new IOException("empty response body");
-            }
+            int last = cache.length - 1;
+            Block block = cache[last] != null ? cache[last] : new Block();
+            block.offset = -1;
+            block.size = 0;
+            long startedMs = SystemClock.elapsedRealtime();
+            try (Response response =
+                    buildClientForNetwork(network).newCall(requestBuilder.build()).execute()) {
+                ResponseBody body = response.body();
+                int code = response.code();
+                if (body == null) {
+                    throw new IOException("empty response body");
+                }
+                long length = extractTotalSize(response, body, code);
+                if (code == 416 && length >= 0 && offset >= length) {
+                    totalSize = length;
+                } else if (code == 200 || code == 206) {
+                    int limit =
+                            code == 206
+                                    ? getRangeLength(response, offset, end, length)
+                                    : BLOCK_SIZE;
+                    BufferedInputStream stream = new BufferedInputStream(body.byteStream());
+                    if (code == 200) {
+                        // The server returned the full representation. Read and discard the prefix.
+                        skipToOffset(stream, offset);
+                    }
+                    while (block.size < limit) {
+                        int count = stream.read(block.data, block.size, limit - block.size);
+                        if (count < 0) {
+                            if (code == 200 && length < 0) {
+                                length = offset + block.size;
+                            }
+                            break;
+                        }
+                        block.size += count;
+                    }
+                    if (code == 206 && block.size != limit) {
+                        throw new IOException("truncated HTTP range");
+                    }
+                    if (length >= 0) {
+                        totalSize = length;
+                    }
+                    resolvedUri = response.request().url().toString();
+                    MediaType contentType = body.contentType();
+                    mimeType = contentType != null ? contentType.toString() : "";
+                    if (mimeType.isEmpty()) {
+                        String headerMimeType = response.header("Content-Type");
+                        mimeType = headerMimeType != null ? headerMimeType : "";
+                    }
+                } else {
+                    throw new IOException("unexpected HTTP status " + code);
+                }
 
-            int code = openedResponse.code();
-            if (code != 200 && code != 206) {
-                Log.w(
+                Log.d(
                         TAG,
-                        "seekTo: unexpected HTTP status uri="
-                                + requestUri
-                                + " offset="
+                        "HTTP block offset="
                                 + offset
-                                + " code="
+                                + " status="
                                 + code
-                                + " message="
-                                + openedResponse.message());
-                openedBody.close();
-                openedResponse.close();
-                throw new IOException("unexpected HTTP status " + code);
+                                + " bytes="
+                                + block.size
+                                + " elapsed_ms="
+                                + (SystemClock.elapsedRealtime() - startedMs));
             }
-            if (offset > 0 && code != 206) {
-                openedBody.close();
-                openedResponse.close();
-                throw new ProtocolException("server ignored range request");
-            }
+            block.offset = offset;
+            promoteBlock(block, last);
+            return block;
+        }
 
-            response = openedResponse;
-            responseBody = openedBody;
-            inputStream = new BufferedInputStream(openedBody.byteStream(), READ_BUFFER_SIZE);
-            currentOffset = offset;
-            resolvedUri = openedResponse.request().url().toString();
-
-            MediaType contentType = openedBody.contentType();
-            mimeType = contentType != null ? contentType.toString() : "";
-            if (mimeType.isEmpty()) {
-                String headerMimeType = openedResponse.header("Content-Type");
-                mimeType = headerMimeType != null ? headerMimeType : "";
+        private static int getRangeLength(Response response, long offset, long end, long total)
+                throws ProtocolException {
+            String range = response.header("Content-Range");
+            if (range != null && range.startsWith("bytes ")) {
+                int dash = range.indexOf('-', 6);
+                int slash = range.indexOf('/', 6);
+                if (dash >= 0 && slash > dash) {
+                    try {
+                        long start = Long.parseLong(range.substring(6, dash));
+                        long last = Long.parseLong(range.substring(dash + 1, slash));
+                        if (start == offset
+                                && last >= start
+                                && last <= end
+                                && (total < 0 || last < total)) {
+                            return (int) (last - start + 1);
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
             }
-            totalSize = extractTotalSize(openedResponse, openedBody, code);
+            throw new ProtocolException("invalid Content-Range: " + range);
+        }
+
+        private static void skipToOffset(BufferedInputStream stream, long offset)
+                throws IOException {
+            long remaining = offset;
+            while (remaining > 0) {
+                long skipped = stream.skip(remaining);
+                if (skipped == 0) {
+                    if (stream.read() < 0) {
+                        throw new IOException("end of response before requested offset " + offset);
+                    }
+                    skipped = 1;
+                }
+                remaining -= skipped;
+            }
         }
 
         private OkHttpClient buildClientForNetwork(Network network) {
@@ -465,7 +520,7 @@ public final class OkHttpHttpProvider implements HttpProvider {
         }
 
         private static long extractTotalSize(Response response, ResponseBody body, int code) {
-            if (code == 206) {
+            if (code == 206 || code == 416) {
                 String contentRange = response.header("Content-Range");
                 if (contentRange != null) {
                     int lastSlash = contentRange.lastIndexOf('/');

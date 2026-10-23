@@ -52,11 +52,7 @@ std::shared_ptr<DataSource> CreateHttpDataSource(
   if (!connection) {
     return nullptr;
   }
-  auto source = std::make_shared<HTTPSource>(connection);
-  if (source->Connect(url, headers, 0) != OK) {
-    return nullptr;
-  }
-  return source;
+  return std::make_shared<HTTPSource>(std::move(connection), url, headers);
 }
 
 }  // namespace
