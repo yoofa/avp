@@ -11,6 +11,7 @@
 #include <cctype>
 #include <memory>
 
+#include "base/data_source/cached_data_source.h"
 #include "base/data_source/http_source.h"
 
 #include "../../content_source/generic_source.h"
@@ -52,7 +53,8 @@ std::shared_ptr<DataSource> CreateHttpDataSource(
   if (!connection) {
     return nullptr;
   }
-  return std::make_shared<HTTPSource>(std::move(connection), url, headers);
+  return std::make_shared<base::CachedDataSource>(
+      std::make_shared<HTTPSource>(std::move(connection), url, headers));
 }
 
 }  // namespace
