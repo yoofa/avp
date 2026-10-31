@@ -12,7 +12,7 @@
 #include "../api/content_source/default_content_source_factory.h"
 #include "../api/demuxer/default_demuxer_factory.h"
 #ifdef AVE_FFMPEG_DEMUXER
-#include "../demuxer/ffmpeg_demuxer_factory.h"
+#include "../demuxer/ffmpeg/ffmpeg_demuxer_factory.h"
 #endif
 #include "../demuxer/internal_demuxer_factory.h"
 #include "media/audio/audio_device.h"

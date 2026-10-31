@@ -7,25 +7,8 @@ group("demuxer") {
 ave_library("ave_demuxer_factory") {
   deps = [ ":internal_demuxer_factory" ]
   if (ave_use_ffmpeg_demuxer) {
-    deps += [ ":ffmpeg_demuxer_factory" ]
+    deps += [ "ffmpeg:ffmpeg_demuxer_factory" ]
   }
-}
-
-ave_library("ffmpeg_demuxer_factory") {
-  sources = [
-    "ffmpeg_demuxer.cc",
-    "ffmpeg_demuxer.h",
-    "ffmpeg_demuxer_factory.cc",
-    "ffmpeg_demuxer_factory.h",
-  ]
-  deps = [
-    "../api:player_interface",
-    "//base:ave_config",
-    "//base:logging",
-    "//base:utils",
-    "//media/modules/ffmpeg:ffmpeg_utils",
-    "//third_party/ffmpeg",
-  ]
 }
 
 ave_library("internal_demuxer_factory") {

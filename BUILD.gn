@@ -7,6 +7,10 @@ group("default") {
     "examples",
   ]
 
+  if (ave_use_ffmpeg_demuxer) {
+    deps += [ "demuxer/ffmpeg:list_ffmpeg_demuxers" ]
+  }
+
   if (ave_include_test) {
     deps += [
       "//base:base_unittests",
