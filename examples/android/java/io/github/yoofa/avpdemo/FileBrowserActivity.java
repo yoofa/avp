@@ -2,6 +2,8 @@ package io.github.yoofa.avpdemo;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -15,8 +17,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
-import android.widget.CheckBox;
+import android.widget.Button;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -31,23 +34,23 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * File browser activity modeled after SimpleBrowser.
- * Displays storage volumes on the home screen and navigates into directories
- * to find media files for playback.
+ * File browser activity modeled after SimpleBrowser. Displays storage volumes on the home screen
+ * and navigates into directories to find media files for playback.
  */
 public class FileBrowserActivity extends Activity {
 
     private static final String TAG = "FileBrowserActivity";
     private static final int REQUEST_PERMISSION = 200;
     private static final int REQUEST_MANAGE_STORAGE = 201;
+    private static final int REQUEST_OPEN_FILE = 202;
     private static final int MAX_SCAN_DEPTH = 5;
 
     // Views
     private TextView btnBack;
-    private TextView btnOpenUrl;
+    private Button btnMenu;
     private HorizontalScrollView breadcrumbScroll;
     private LinearLayout breadcrumbContainer;
-    private CheckBox cbMediaOnly;
+    private PlaybackSettings settings;
     private ListView listView;
     private TextView tvEmpty;
     private TextView tvStatus;
@@ -55,7 +58,6 @@ public class FileBrowserActivity extends Activity {
     // State
     private boolean isHome = true;
     private String currentPath = "";
-    private boolean showMediaOnly = true;
     private List<StorageUtils.StorageItem> storageItems = new ArrayList<>();
     private List<FileItem> fileItems = new ArrayList<>();
     private final Map<String, Boolean> mediaFolderCache = new HashMap<>();
@@ -64,6 +66,7 @@ public class FileBrowserActivity extends Activity {
     private static class BreadcrumbItem {
         final String name;
         final String path;
+
         BreadcrumbItem(String name, String path) {
             this.name = name;
             this.path = path;
@@ -82,44 +85,35 @@ public class FileBrowserActivity extends Activity {
         setContentView(R.layout.activity_file_browser);
 
         btnBack = findViewById(R.id.btnBack);
-        btnOpenUrl = findViewById(R.id.btnOpenUrl);
+        btnMenu = findViewById(R.id.btnMenu);
         breadcrumbScroll = findViewById(R.id.breadcrumbScroll);
         breadcrumbContainer = findViewById(R.id.breadcrumbContainer);
-        cbMediaOnly = findViewById(R.id.cbMediaOnly);
+        settings = new PlaybackSettings(this);
         listView = findViewById(R.id.listView);
         tvEmpty = findViewById(R.id.tvEmpty);
         tvStatus = findViewById(R.id.tvStatus);
 
-        btnBack.setOnClickListener(v -> onBackPressed());
-        btnOpenUrl.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
+        btnBack.setOnClickListener(v -> navigateUp());
+        btnMenu.setOnClickListener(v -> showMenu());
 
-        cbMediaOnly.setChecked(showMediaOnly);
-        cbMediaOnly.setOnCheckedChangeListener((btn, checked) -> {
-            showMediaOnly = checked;
-            mediaFolderCache.clear();
-            if (!isHome) {
-                loadFiles(currentPath);
-            }
-        });
-
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            if (isHome) {
-                if (position < storageItems.size()) {
-                    navigateTo(storageItems.get(position).path);
-                }
-            } else {
-                if (position < fileItems.size()) {
-                    FileItem item = fileItems.get(position);
-                    if (item.isDirectory) {
-                        navigateTo(item.path);
+        listView.setOnItemClickListener(
+                (parent, view, position, id) -> {
+                    if (isHome) {
+                        if (position < storageItems.size()) {
+                            navigateTo(storageItems.get(position).path);
+                        }
                     } else {
-                        openMediaFile(item.path);
+                        if (position < fileItems.size()) {
+                            FileItem item = fileItems.get(position);
+                            if (item.isDirectory) {
+                                navigateTo(item.path);
+                            } else {
+                                openMediaFile(item.path);
+                            }
+                        }
                     }
-                }
-            }
-        });
+                });
 
-        requestStoragePermission();
         loadStorageList();
     }
 
@@ -131,17 +125,20 @@ public class FileBrowserActivity extends Activity {
     }
 
     @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions,
-                                           int[] grantResults) {
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_PERMISSION) {
-            boolean granted = grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            boolean granted =
+                    grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (granted) {
                 loadStorageList();
             } else {
-                Toast.makeText(this, "Storage permission required to browse files",
-                        Toast.LENGTH_SHORT).show();
+                Toast.makeText(
+                                this,
+                                "Storage permission required to browse files",
+                                Toast.LENGTH_SHORT)
+                        .show();
             }
         }
     }
@@ -149,6 +146,16 @@ public class FileBrowserActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_OPEN_FILE
+                && resultCode == RESULT_OK
+                && data != null
+                && data.getData() != null) {
+            Intent player =
+                    new Intent(this, PlayerActivity.class)
+                            .setData(data.getData())
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(player);
+        }
         if (requestCode == REQUEST_MANAGE_STORAGE) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     && Environment.isExternalStorageManager()) {
@@ -161,33 +168,86 @@ public class FileBrowserActivity extends Activity {
     // Permissions
     // ──────────────────────────────────────────────────────────────────────
 
+    private boolean canBrowseStorage() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? Environment.isExternalStorageManager()
+                : checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void requestStoragePermission() {
+        if (canBrowseStorage()) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                try {
-                    Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-                    intent.setData(Uri.parse("package:" + getPackageName()));
-                    startActivityForResult(intent, REQUEST_MANAGE_STORAGE);
-                } catch (Exception e) {
-                    Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-                    startActivityForResult(intent, REQUEST_MANAGE_STORAGE);
-                }
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                        Manifest.permission.READ_MEDIA_VIDEO,
-                        Manifest.permission.READ_MEDIA_AUDIO
-                }, REQUEST_PERMISSION);
+            try {
+                Intent intent =
+                        new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                                .setData(Uri.parse("package:" + getPackageName()));
+                startActivityForResult(intent, REQUEST_MANAGE_STORAGE);
+            } catch (ActivityNotFoundException ignored) {
+                Toast.makeText(this, "Use Open file or Open URL on this device", Toast.LENGTH_SHORT)
+                        .show();
             }
         } else {
-            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                        Manifest.permission.READ_EXTERNAL_STORAGE
-                }, REQUEST_PERMISSION);
-            }
+            requestPermissions(
+                    new String[] {Manifest.permission.READ_EXTERNAL_STORAGE}, REQUEST_PERMISSION);
+        }
+    }
+
+    private void showMenu() {
+        Dialog drawer = new Dialog(this);
+        LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        int padding = dpToPx(16);
+        items.setPadding(padding, padding, padding, padding);
+        addMenuItem(items, drawer, "Browse storage", this::loadStorageList);
+        addMenuItem(items, drawer, "Open file", this::openFilePicker);
+        addMenuItem(
+                items,
+                drawer,
+                "Open URL",
+                () -> startActivity(new Intent(this, MainActivity.class)));
+        addMenuItem(items, drawer, "Settings", () -> settings.show(this::refreshMediaFilter));
+        addMenuItem(items, drawer, "Storage access", this::requestStoragePermission);
+        drawer.setContentView(items);
+        drawer.setOnDismissListener(dialog -> btnMenu.requestFocus());
+        drawer.show();
+        int maxWidth = getResources().getDisplayMetrics().widthPixels - padding * 2;
+        drawer.getWindow()
+                .setLayout(Math.min(dpToPx(300), maxWidth), ViewGroup.LayoutParams.MATCH_PARENT);
+        drawer.getWindow().setGravity(Gravity.START | Gravity.TOP);
+        items.getChildAt(0).requestFocus();
+    }
+
+    private void addMenuItem(LinearLayout items, Dialog drawer, String title, Runnable action) {
+        Button button = new Button(this, null, 0, R.style.AvpControl);
+        button.setText(title);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setOnClickListener(
+                v -> {
+                    drawer.dismiss();
+                    action.run();
+                });
+        items.addView(
+                button, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private void refreshMediaFilter() {
+        mediaFolderCache.clear();
+        if (!isHome) {
+            loadFiles(currentPath);
+        }
+    }
+
+    private void openFilePicker() {
+        Intent picker =
+                new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"video/*", "audio/*"});
+        try {
+            startActivityForResult(picker, REQUEST_OPEN_FILE);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No file picker on this device", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -197,6 +257,7 @@ public class FileBrowserActivity extends Activity {
 
     private void loadStorageList() {
         isHome = true;
+        btnBack.setEnabled(false);
         currentPath = "";
         storageItems = StorageUtils.getStorageList(this);
 
@@ -205,6 +266,9 @@ public class FileBrowserActivity extends Activity {
         updateBreadcrumbsUI();
 
         listView.setAdapter(new StorageAdapter());
+        if (!listView.isInTouchMode()) {
+            (storageItems.isEmpty() ? btnMenu : listView).requestFocus();
+        }
         tvEmpty.setVisibility(storageItems.isEmpty() ? View.VISIBLE : View.GONE);
         tvStatus.setText(storageItems.size() + " storage volume(s)");
     }
@@ -218,6 +282,7 @@ public class FileBrowserActivity extends Activity {
         if (!dir.exists() || !dir.isDirectory()) return;
 
         isHome = false;
+        btnBack.setEnabled(true);
         currentPath = path;
         loadFiles(path);
         updateBreadcrumbs(path);
@@ -259,6 +324,7 @@ public class FileBrowserActivity extends Activity {
     private void loadFiles(String path) {
         File directory = new File(path);
         File[] children = directory.listFiles();
+        boolean showMediaOnly = settings.mediaOnly();
         List<FileItem> items = new ArrayList<>();
 
         if (children != null) {
@@ -285,12 +351,14 @@ public class FileBrowserActivity extends Activity {
         }
 
         // Sort: directories first, then alphabetical
-        Collections.sort(items, (a, b) -> {
-            if (a.isDirectory != b.isDirectory) {
-                return a.isDirectory ? -1 : 1;
-            }
-            return a.name.compareToIgnoreCase(b.name);
-        });
+        Collections.sort(
+                items,
+                (a, b) -> {
+                    if (a.isDirectory != b.isDirectory) {
+                        return a.isDirectory ? -1 : 1;
+                    }
+                    return a.name.compareToIgnoreCase(b.name);
+                });
 
         fileItems = items;
         listView.setAdapter(new FileAdapter());
@@ -309,7 +377,7 @@ public class FileBrowserActivity extends Activity {
      * Recursively checks if a directory contains media files.
      *
      * @param directory the directory to check
-     * @param depth     current recursion depth
+     * @param depth current recursion depth
      * @return true if media files found within MAX_SCAN_DEPTH levels
      */
     private boolean containsMediaFiles(File directory, int depth) {
@@ -405,20 +473,22 @@ public class FileBrowserActivity extends Activity {
             tv.setPadding(pad, pad, pad, pad);
 
             if (!isLast) {
-                tv.setOnClickListener(v -> {
-                    if (item.path.isEmpty()) {
-                        loadStorageList();
-                    } else {
-                        navigateTo(item.path);
-                    }
-                });
+                tv.setFocusable(true);
+                tv.setBackgroundResource(R.drawable.control_focus);
+                tv.setOnClickListener(
+                        v -> {
+                            if (item.path.isEmpty()) {
+                                loadStorageList();
+                            } else {
+                                navigateTo(item.path);
+                            }
+                        });
             }
             breadcrumbContainer.addView(tv);
         }
 
         // Scroll to end
-        breadcrumbScroll.post(() ->
-                breadcrumbScroll.fullScroll(HorizontalScrollView.FOCUS_RIGHT));
+        breadcrumbScroll.post(() -> breadcrumbScroll.fullScroll(HorizontalScrollView.FOCUS_RIGHT));
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -428,7 +498,9 @@ public class FileBrowserActivity extends Activity {
     /** Adapter for the storage volume list (home screen). */
     private class StorageAdapter extends BaseAdapter {
         @Override
-        public int getCount() { return storageItems.size(); }
+        public int getCount() {
+            return storageItems.size();
+        }
 
         @Override
         public StorageUtils.StorageItem getItem(int position) {
@@ -436,7 +508,9 @@ public class FileBrowserActivity extends Activity {
         }
 
         @Override
-        public long getItemId(int position) { return position; }
+        public long getItemId(int position) {
+            return position;
+        }
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
@@ -446,21 +520,29 @@ public class FileBrowserActivity extends Activity {
             }
             StorageUtils.StorageItem item = getItem(position);
 
-            TextView icon = view.findViewById(R.id.tvStorageIcon);
+            ImageView icon = view.findViewById(R.id.storageIcon);
             TextView name = view.findViewById(R.id.tvStorageName);
             TextView space = view.findViewById(R.id.tvStorageSpace);
             ProgressBar pb = view.findViewById(R.id.pbStorageSpace);
 
             switch (item.type) {
-                case INTERNAL: icon.setText("📱"); break;
-                case SD_CARD:  icon.setText("💾"); break;
-                case USB:      icon.setText("🔌"); break;
+                case INTERNAL:
+                    icon.setImageResource(R.drawable.storage_internal);
+                    break;
+                case SD_CARD:
+                    icon.setImageResource(R.drawable.storage_card);
+                    break;
+                case USB:
+                    icon.setImageResource(R.drawable.storage_external);
+                    break;
             }
             name.setText(item.name);
 
             long used = item.totalSpace - item.freeSpace;
-            space.setText(StorageUtils.formatFileSize(used) + " / "
-                    + StorageUtils.formatFileSize(item.totalSpace));
+            space.setText(
+                    StorageUtils.formatFileSize(used)
+                            + " / "
+                            + StorageUtils.formatFileSize(item.totalSpace));
             if (item.totalSpace > 0) {
                 pb.setMax(100);
                 pb.setProgress((int) (used * 100 / item.totalSpace));
@@ -472,13 +554,19 @@ public class FileBrowserActivity extends Activity {
     /** Adapter for the file/directory list. */
     private class FileAdapter extends BaseAdapter {
         @Override
-        public int getCount() { return fileItems.size(); }
+        public int getCount() {
+            return fileItems.size();
+        }
 
         @Override
-        public FileItem getItem(int position) { return fileItems.get(position); }
+        public FileItem getItem(int position) {
+            return fileItems.get(position);
+        }
 
         @Override
-        public long getItemId(int position) { return position; }
+        public long getItemId(int position) {
+            return position;
+        }
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
@@ -497,15 +585,22 @@ public class FileBrowserActivity extends Activity {
                 int mediaCount = countImmediateMedia(item.file);
                 info.setText(mediaCount + " media file(s)");
             } else {
-                MimeTypeUtils.MediaType mt =
-                        MimeTypeUtils.getMediaType(item.name, false);
+                MimeTypeUtils.MediaType mt = MimeTypeUtils.getMediaType(item.name, false);
                 switch (mt) {
-                    case VIDEO: icon.setText("🎬"); break;
-                    case AUDIO: icon.setText("🎵"); break;
-                    default:    icon.setText("📄"); break;
+                    case VIDEO:
+                        icon.setText("🎬");
+                        break;
+                    case AUDIO:
+                        icon.setText("🎵");
+                        break;
+                    default:
+                        icon.setText("📄");
+                        break;
                 }
-                info.setText(StorageUtils.formatFileSize(item.size) + "  ·  "
-                        + StorageUtils.formatDate(item.lastModified));
+                info.setText(
+                        StorageUtils.formatFileSize(item.size)
+                                + "  ·  "
+                                + StorageUtils.formatDate(item.lastModified));
             }
             name.setText(item.name);
             return view;
@@ -536,7 +631,8 @@ public class FileBrowserActivity extends Activity {
     // ──────────────────────────────────────────────────────────────────────
 
     private int dpToPx(int dp) {
-        return (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics());
+        return (int)
+                TypedValue.applyDimension(
+                        TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics());
     }
 }

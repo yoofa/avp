@@ -88,7 +88,7 @@ struct Definition {
         prepared + event<Input<Event::kSeek>> / Run<Action::kSeek>,
         playing + event<Input<Event::kSeek>> / Run<Action::kSeek>,
         paused + event<Input<Event::kSeek>> / Run<Action::kSeek>,
-        completed + event<Input<Event::kSeek>> / Run<Action::kSeek>,
+        completed + event<Input<Event::kSeek>> / Run<Action::kSeek> = paused,
         preparing + event<Input<Event::kFailure>> / Run<Action::kFailure> =
             error,
         prepared + event<Input<Event::kFailure>> / Run<Action::kFailure> =

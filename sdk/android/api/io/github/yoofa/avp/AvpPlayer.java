@@ -413,8 +413,16 @@ public class AvpPlayer {
      * @param select true to select, false to deselect.
      */
     public void selectTrack(int index, boolean select) {
+        trySelectTrack(index, select);
+    }
+
+    /**
+     * Selects a track and reports whether the source accepted the request. Select audio and video
+     * tracks after preparation and before starting playback.
+     */
+    public boolean trySelectTrack(int index, boolean select) {
         checkNotReleased();
-        AvpPlayerJni.get().selectTrack(nativePlayer, index, select);
+        return AvpPlayerJni.get().selectTrack(nativePlayer, index, select) == 0;
     }
 
     // --- Looping ---
@@ -646,6 +654,6 @@ public class AvpPlayer {
 
         TrackInfo getTrackInfo(long nativeAvpPlayerJni, int index);
 
-        void selectTrack(long nativeAvpPlayerJni, int index, boolean select);
+        int selectTrack(long nativeAvpPlayerJni, int index, boolean select);
     }
 }

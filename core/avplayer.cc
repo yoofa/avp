@@ -8,6 +8,7 @@
 
 #include <unistd.h>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <mutex>
 #include "base/buffer.h"
@@ -318,7 +319,7 @@ int AvPlayer::GetVideoHeight() const {
 }
 
 status_t AvPlayer::SetPlaybackRate(float rate) {
-  if (rate <= 0.0f) {
+  if (!std::isfinite(rate) || rate <= 0.0f) {
     return ave::BAD_VALUE;
   }
   if (sync_controller_) {
@@ -1229,7 +1230,9 @@ void AvPlayer::CompleteSeek(status_t error) {
   RefreshQueryMetadata();
   audio_eos_ = video_eos_ = false;
   if (sync_controller_) {
+    const float rate = sync_controller_->GetPlaybackRate();
     sync_controller_->Reset();
+    sync_controller_->SetPlaybackRate(rate);
     sync_controller_->UpdateAnchor(request.time_us, base::TimeMicros(),
                                    request.time_us);
     sync_controller_->SetClockType(audio_decoder_
@@ -1479,10 +1482,17 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
       if (!cleanup_active_ && !active_seek_ && source_ &&
           (state == State::kPrepared || state == State::kPlaying ||
            state == State::kPaused || state == State::kPlaybackCompleted)) {
-        result =
-            static_cast<size_t>(index) < source_->GetTrackCount()
-                ? source_->SelectTrack(static_cast<size_t>(index), select != 0)
-                : BAD_VALUE;
+        const auto track_index = static_cast<size_t>(index);
+        if (track_index >= source_->GetTrackCount()) {
+          result = BAD_VALUE;
+        } else {
+          const auto track = source_->GetTrackInfo(track_index);
+          if (!track || !source_started_ ||
+              (track->stream_type() != MediaType::AUDIO &&
+               track->stream_type() != MediaType::VIDEO)) {
+            result = source_->SelectTrack(track_index, select != 0);
+          }
+        }
         if (result == OK) {
           RefreshQueryMetadata();
         }

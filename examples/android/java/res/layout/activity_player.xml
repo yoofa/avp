@@ -1,9 +1,8 @@
-<?xml version="1.0" encoding="utf-8"?>
-<FrameLayout
-    xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/playerRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/black">
+    android:background="#000000">
 
     <SurfaceView
         android:id="@+id/surfaceView"
@@ -11,105 +10,133 @@
         android:layout_height="match_parent"
         android:layout_gravity="center" />
 
-    <!-- Top bar with title and back button -->
+    <TextView
+        android:id="@+id/playerStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:padding="16dp"
+        android:text="Preparing…"
+        android:textSize="18sp" />
+
     <LinearLayout
         android:id="@+id/topBar"
+        android:paddingTop="@dimen/screen_inset_vertical"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_gravity="top"
-        android:background="#80000000"
+        android:layout_height="wrap_content"
+        android:background="#E6111820"
         android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingLeft="8dp"
-        android:paddingRight="8dp">
+        android:paddingStart="@dimen/screen_inset_horizontal"
+        android:paddingEnd="@dimen/screen_inset_horizontal">
 
         <Button
             android:id="@+id/btnBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?android:attr/selectableItemBackground"
-            android:text="✕"
-            android:textColor="@android:color/white"
-            android:textSize="16sp"
-            android:padding="0dp" />
+            style="@style/AvpControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Back" />
 
         <TextView
             android:id="@+id/tvTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:layout_marginStart="12dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:textColor="@android:color/white"
-            android:textSize="16sp" />
-
+            android:textSize="20sp" />
     </LinearLayout>
 
-    <!-- Bottom controls overlay -->
     <LinearLayout
         android:id="@+id/controlsOverlay"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#80000000"
+        android:background="#E6111820"
         android:orientation="vertical"
-        android:padding="8dp">
+        android:paddingStart="@dimen/screen_inset_horizontal"
+        android:paddingEnd="@dimen/screen_inset_horizontal"
+        android:paddingBottom="@dimen/screen_inset_vertical">
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:layout_height="48dp"
+            android:gravity="center_vertical">
 
             <TextView
                 android:id="@+id/tvPosition"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="00:00"
-                android:textColor="@android:color/white"
-                android:textSize="12sp" />
+                android:fontFamily="monospace"
+                android:text="00:00" />
 
             <SeekBar
                 android:id="@+id/seekBar"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
                 android:layout_weight="1"
-                android:max="100"
-                android:paddingLeft="8dp"
-                android:paddingRight="8dp" />
+                android:background="@drawable/control_focus"
+                android:contentDescription="Playback position"
+                android:focusable="true"
+                android:enabled="false" />
 
             <TextView
                 android:id="@+id/tvDuration"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="00:00"
-                android:textColor="@android:color/white"
-                android:textSize="12sp" />
-
+                android:fontFamily="monospace"
+                android:text="--:--" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center"
-            android:orientation="horizontal">
+            android:gravity="center">
 
-            <TextView
+            <Button
+                android:id="@+id/btnRewind"
+                style="@style/AvpControl"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="Back 10 seconds"
+                android:text="−10 s" />
+
+            <Button
                 android:id="@+id/btnPlayPause"
-                android:layout_width="64dp"
-                android:layout_height="48dp"
-                android:gravity="center"
-                android:text="▶"
-                android:textColor="@android:color/white"
-                android:textSize="24sp"
-                android:clickable="true"
-                android:focusable="true"
-                android:background="?android:attr/selectableItemBackground" />
+                style="@style/AvpControl"
+                android:layout_width="100dp"
+                android:layout_height="wrap_content"
+                android:text="Play" />
 
+            <Button
+                android:id="@+id/btnForward"
+                style="@style/AvpControl"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="Forward 10 seconds"
+                android:text="+10 s" />
+
+            <Button
+                android:id="@+id/btnTracks"
+                style="@style/AvpControl"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Tracks" />
+
+            <Button
+                android:id="@+id/btnSpeed"
+                style="@style/AvpControl"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1×" />
+
+            <Button
+                android:id="@+id/btnInfo"
+                style="@style/AvpControl"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Info" />
         </LinearLayout>
-
     </LinearLayout>
-
 </FrameLayout>

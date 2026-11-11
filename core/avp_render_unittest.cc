@@ -424,5 +424,19 @@ TEST_F(AVPRenderTest, PreviewRendersOnlyOneFrameAndRemainsPaused) {
   EXPECT_EQ(renderer_->QueueSize(), 1U);
 }
 
+TEST_F(AVPRenderTest, ResumeCancelsPendingPreview) {
+  renderer_->Start();
+  renderer_->Pause();
+  renderer_->RenderFrame(CreateTestFrame(media::MediaType::VIDEO, 0));
+  renderer_->RenderFrame(CreateTestFrame(media::MediaType::VIDEO, 0));
+  renderer_->PreviewOneFrame();
+  renderer_->Resume();
+
+  TriggerTaskRunner();
+  TriggerTaskRunner();
+  EXPECT_EQ(renderer_->GetRenderCount(), 2);
+  EXPECT_FALSE(renderer_->IsPaused());
+}
+
 }  // namespace player
 }  // namespace ave

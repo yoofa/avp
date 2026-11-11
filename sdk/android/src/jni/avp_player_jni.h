@@ -68,7 +68,7 @@ class AvpPlayerJni : public player::Player::Listener,
   // Track management
   jint GetTrackCount(JNIEnv* env);
   jni_zero::ScopedJavaLocalRef<jobject> GetTrackInfo(JNIEnv* env, jint index);
-  void SelectTrack(JNIEnv* env, jint index, jboolean select);
+  jint SelectTrack(JNIEnv* env, jint index, jboolean select);
 
   // Player::Listener
   void OnPrepared(status_t err) override;

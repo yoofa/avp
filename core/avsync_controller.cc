@@ -145,6 +145,12 @@ void AVSyncControllerImpl::SetPlaybackRate(float rate) {
   if (rate < 0.0f) {
     rate = 0.0f;  // Clamp to non-negative
   }
+  if (rate != playback_rate_ && clock_type_ == ClockType::kSystem &&
+      max_media_time_us_ != -1 && !paused_) {
+    const int64_t now_us = GetCurrentSystemTimeUs();
+    anchor_media_pts_us_ = GetMasterClockLocked(now_us);
+    anchor_sys_time_us_ = now_us;
+  }
   playback_rate_ = rate;
 }
 

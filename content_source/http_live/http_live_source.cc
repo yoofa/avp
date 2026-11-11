@@ -509,15 +509,9 @@ std::shared_ptr<media::MediaMeta> HttpLiveSource::GetTrackInfo(
   return track ? track->format : nullptr;
 }
 
-status_t HttpLiveSource::SelectTrack(size_t track_index, bool select) {
-  std::scoped_lock lock(lock_);
-  if (track_index >= tracks_.size()) {
-    return INVALID_OPERATION;
-  }
-  if (!select) {
-    return INVALID_OPERATION;
-  }
-  return OK;
+status_t HttpLiveSource::SelectTrack(size_t /* track_index */,
+                                     bool /* select */) {
+  return INVALID_OPERATION;
 }
 
 status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode /* mode */) {

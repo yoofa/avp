@@ -92,6 +92,21 @@ public class TrackInfo {
         this.format = format;
     }
 
+    @CalledByNative
+    private void setVideoSize(int width, int height) {
+        format = new MediaFormat(MediaFormat.MEDIA_TYPE_VIDEO);
+        format.setMimeType(mimeType);
+        format.setWidth(width);
+        format.setHeight(height);
+    }
+
+    @CalledByNative
+    private void setAudioSampleRate(int sampleRate) {
+        format = new MediaFormat(MediaFormat.MEDIA_TYPE_AUDIO);
+        format.setMimeType(mimeType);
+        format.setSampleRate(sampleRate);
+    }
+
     @Override
     public String toString() {
         String typeName;

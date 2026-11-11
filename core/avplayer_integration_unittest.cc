@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <functional>
 #include <thread>
+#include "media/foundation/media_meta.h"
 #include "test/gtest.h"
 
 namespace ave::player {
@@ -103,6 +104,36 @@ TEST_F(RealPlayerIntegrationTest, CompletionRestartPausedSeekStopAndReset) {
   player->Release();
   EXPECT_EQ(player->Start(), INVALID_OPERATION);
   EXPECT_EQ(events->error, OK);
+}
+// Run with AVP_TEST_MULTI_VIDEO pointing to a video-only MP4 with two tracks.
+TEST_F(RealPlayerIntegrationTest, SelectVideoTrackBeforePlayback) {
+  const char* path = std::getenv("AVP_TEST_MULTI_VIDEO");
+  if (!path) {
+    GTEST_SKIP() << "Set AVP_TEST_MULTI_VIDEO to a generated two-track MP4";
+  }
+  auto sink = std::make_shared<VideoCounter>();
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(sink);
+  player->SetDataSource(path, {});
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  ASSERT_EQ(player->GetTrackCount(), 2U);
+  const int width = player->GetTrackInfo(0)->width();
+  ASSERT_NE(width, player->GetTrackInfo(1)->width());
+  ASSERT_EQ(player->SelectTrack(0, true), OK);
+  ASSERT_TRUE(Wait([&] { return player->GetVideoWidth() == width; }));
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return sink->frames > 0; }));
+  EXPECT_EQ(player->SelectTrack(1, true), INVALID_OPERATION);
+  ASSERT_TRUE(Wait([&] { return events->completed == 1; }));
+
+  player->SeekTo(1000);
+  ASSERT_TRUE(Wait([&] { return events->seek == 1; }));
+  EXPECT_EQ(player->GetState(), PlayerState::kPaused);
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return events->completed == 2; }));
 }
 }  // namespace
 }  // namespace ave::player

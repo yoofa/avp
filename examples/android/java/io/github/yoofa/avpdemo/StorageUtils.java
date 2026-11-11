@@ -14,9 +14,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Utility class for detecting storage volumes and formatting file metadata.
- */
+/** Utility class for detecting storage volumes and formatting file metadata. */
 public final class StorageUtils {
 
     /** Storage device types. */
@@ -34,8 +32,8 @@ public final class StorageUtils {
         public final long totalSpace;
         public final long freeSpace;
 
-        public StorageItem(String name, String path, StorageType type,
-                           long totalSpace, long freeSpace) {
+        public StorageItem(
+                String name, String path, StorageType type, long totalSpace, long freeSpace) {
             this.name = name;
             this.path = path;
             this.type = type;
@@ -73,10 +71,10 @@ public final class StorageUtils {
             File file = new File(path);
             String name = volume.getDescription(context);
             if (name == null) name = "Storage";
-            StorageType type = determineStorageType(volume);
+            StorageType type = determineStorageType(volume, name);
 
-            storageList.add(new StorageItem(
-                    name, path, type, file.getTotalSpace(), file.getFreeSpace()));
+            storageList.add(
+                    new StorageItem(name, path, type, file.getTotalSpace(), file.getFreeSpace()));
         }
 
         if (storageList.isEmpty()) {
@@ -92,22 +90,17 @@ public final class StorageUtils {
         }
         // Fallback for API 26-29: use reflection
         try {
-            java.lang.reflect.Method getPath =
-                    StorageVolume.class.getMethod("getPath");
+            java.lang.reflect.Method getPath = StorageVolume.class.getMethod("getPath");
             return (String) getPath.invoke(volume);
         } catch (Exception e) {
             return null;
         }
     }
 
-    private static StorageType determineStorageType(StorageVolume volume) {
+    private static StorageType determineStorageType(StorageVolume volume, String name) {
         if (volume.isPrimary()) return StorageType.INTERNAL;
         if (volume.isRemovable()) {
-            String desc = volume.getDescription(null);
-            if (desc != null) {
-                String lower = desc.toLowerCase();
-                if (lower.contains("sd")) return StorageType.SD_CARD;
-            }
+            if (name.toLowerCase(Locale.ROOT).contains("sd")) return StorageType.SD_CARD;
             return StorageType.USB;
         }
         return StorageType.INTERNAL;
@@ -115,12 +108,13 @@ public final class StorageUtils {
 
     private static List<StorageItem> addFallbackInternal(List<StorageItem> list) {
         File internal = Environment.getExternalStorageDirectory();
-        list.add(new StorageItem(
-                "Internal Storage",
-                internal.getAbsolutePath(),
-                StorageType.INTERNAL,
-                internal.getTotalSpace(),
-                internal.getFreeSpace()));
+        list.add(
+                new StorageItem(
+                        "Internal Storage",
+                        internal.getAbsolutePath(),
+                        StorageType.INTERNAL,
+                        internal.getTotalSpace(),
+                        internal.getFreeSpace()));
         return list;
     }
 

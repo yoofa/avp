@@ -95,6 +95,25 @@ TEST_F(AVSyncControllerTest, PlaybackRate) {
   EXPECT_EQ(controller_->GetPlaybackRate(), 0.0f);
 }
 
+TEST_F(AVSyncControllerTest, SystemClockRateChangeKeepsPosition) {
+  controller_->SetClockType(IAVSyncController::ClockType::kSystem);
+  controller_->UpdateAnchor(0, 0, 0);
+  controller_->AdvanceTime(500000);
+
+  controller_->SetPlaybackRate(2.0f);
+  EXPECT_EQ(controller_->GetMasterClock(), 500000);
+  controller_->AdvanceTime(500000);
+  EXPECT_EQ(controller_->GetMasterClock(), 1500000);
+
+  controller_->Pause();
+  controller_->SetPlaybackRate(0.5f);
+  controller_->AdvanceTime(500000);
+  EXPECT_EQ(controller_->GetMasterClock(), 1500000);
+  controller_->Resume();
+  controller_->AdvanceTime(500000);
+  EXPECT_EQ(controller_->GetMasterClock(), 1750000);
+}
+
 TEST_F(AVSyncControllerTest, ClockTypeSwitching) {
   // Test initial state
   EXPECT_EQ(controller_->GetClockType(), IAVSyncController::ClockType::kAudio);

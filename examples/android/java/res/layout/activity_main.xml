@@ -6,12 +6,12 @@
     android:orientation="vertical"
     android:gravity="center"
     android:padding="32dp"
-    android:background="@android:color/white">
+    android:background="#111820">
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="AVP Player Demo"
+        android:text="Open media URL"
         android:textSize="24sp"
         android:textStyle="bold"
         android:layout_marginBottom="32dp" />
@@ -20,14 +20,13 @@
         android:id="@+id/editFilePath"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:inputType="text"
+        android:inputType="textUri"
         android:singleLine="true"
-        android:text="https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8"
-        android:background="@android:drawable/edit_text"
         android:padding="8dp"
         android:layout_marginBottom="16dp" />
 
     <Button
+        style="@style/AvpControl"
         android:id="@+id/btnPlay"
         android:layout_width="200dp"
         android:layout_height="56dp"

@@ -39,6 +39,8 @@ int MediaTypeToTrackType(media::MediaType type) {
       return 1;  // MEDIA_TRACK_TYPE_AUDIO
     case media::MediaType::SUBTITLE:
       return 2;  // MEDIA_TRACK_TYPE_SUBTITLE
+    case media::MediaType::TIMED_TEXT:
+      return 3;  // MEDIA_TRACK_TYPE_TIMED_TEXT
     default:
       return -1;  // MEDIA_TRACK_TYPE_UNKNOWN
   }
@@ -310,15 +312,21 @@ jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
     if (!mime.empty()) {
       Java_TrackInfo_setMimeType(env, j_track_info, mime);
     }
+    if (meta->stream_type() == media::MediaType::VIDEO) {
+      Java_TrackInfo_setVideoSize(env, j_track_info, meta->width(),
+                                  meta->height());
+    } else if (meta->stream_type() == media::MediaType::AUDIO) {
+      Java_TrackInfo_setAudioSampleRate(env, j_track_info, meta->sample_rate());
+    }
   }
 
   return j_track_info;
 }
 
-void AvpPlayerJni::SelectTrack(JNIEnv* env, jint index, jboolean select) {
+jint AvpPlayerJni::SelectTrack(JNIEnv* env, jint index, jboolean select) {
   if (!player_)
-    return;
-  player_->SelectTrack(static_cast<size_t>(index), select);
+    return INVALID_OPERATION;
+  return player_->SelectTrack(static_cast<size_t>(index), select);
 }
 
 // --- Player::Listener callbacks ---

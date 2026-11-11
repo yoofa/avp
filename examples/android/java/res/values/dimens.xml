@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="screen_inset_horizontal">20dp</dimen>
+    <dimen name="screen_inset_vertical">10dp</dimen>
+</resources>

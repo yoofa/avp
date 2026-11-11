@@ -1,11 +1,8 @@
 package io.github.yoofa.avpdemo;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.EditText;
@@ -15,8 +12,6 @@ import java.io.File;
 
 /** Main activity with a simple file path input for media playback. */
 public class MainActivity extends Activity {
-
-    private static final int REQUEST_PERMISSION = 100;
 
     private EditText editFilePath;
     private Button btnPlay;
@@ -47,7 +42,6 @@ public class MainActivity extends Activity {
                 });
 
         handleIntent(getIntent());
-        requestStoragePermission();
     }
 
     @Override
@@ -61,7 +55,16 @@ public class MainActivity extends Activity {
         Uri data = intent.getData();
         if (data == null) return;
         String path = data.toString();
-        boolean audioOnly = data.getBooleanQueryParameter("audio_only", false);
+        if ("content".equals(data.getScheme())) {
+            startActivity(
+                    new Intent(this, PlayerActivity.class)
+                            .setData(data)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            finish();
+            return;
+        }
+        boolean audioOnly =
+                data.isHierarchical() && data.getBooleanQueryParameter("audio_only", false);
         if (path != null) {
             editFilePath.setText(path);
             startPlayer(path, audioOnly);
@@ -81,26 +84,5 @@ public class MainActivity extends Activity {
         intent.putExtra(PlayerActivity.EXTRA_FILE_PATH, path);
         intent.putExtra(PlayerActivity.EXTRA_AUDIO_ONLY, audioOnly);
         startActivity(intent);
-    }
-
-    private void requestStoragePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(
-                        new String[] {
-                            Manifest.permission.READ_MEDIA_VIDEO,
-                            Manifest.permission.READ_MEDIA_AUDIO
-                        },
-                        REQUEST_PERMISSION);
-            }
-        } else {
-            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(
-                        new String[] {Manifest.permission.READ_EXTERNAL_STORAGE},
-                        REQUEST_PERMISSION);
-            }
-        }
     }
 }

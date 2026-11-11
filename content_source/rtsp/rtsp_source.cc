@@ -510,9 +510,8 @@ std::shared_ptr<media::MediaMeta> RTSPSource::GetTrackInfo(
   return nullptr;
 }
 
-status_t RTSPSource::SelectTrack(size_t track_index, bool select) {
-  std::scoped_lock lock(lock_);
-  return select && track_index < tracks_.size() ? OK : INVALID_OPERATION;
+status_t RTSPSource::SelectTrack(size_t /* track_index */, bool /* select */) {
+  return INVALID_OPERATION;
 }
 
 bool RTSPSource::IsStreaming() const {

@@ -45,6 +45,7 @@ if (is_android) {
       "java/io/github/yoofa/avpdemo/MainActivity.java",
       "java/io/github/yoofa/avpdemo/MimeTypeUtils.java",
       "java/io/github/yoofa/avpdemo/OkHttpHttpProvider.java",
+      "java/io/github/yoofa/avpdemo/PlaybackSettings.java",
       "java/io/github/yoofa/avpdemo/PlayerActivity.java",
       "java/io/github/yoofa/avpdemo/StorageUtils.java",
     ]
@@ -56,17 +57,27 @@ if (is_android) {
       ":okhttp_java",
       "../../sdk/android:avp_java",
       "//base/android:ave_base_java",
+      "//media/android:ave_media_java",
     ]
   }
 
   android_resources("avpdemo_resources") {
     sources = [
+      "java/res/drawable-xhdpi/tv_banner.png",
+      "java/res/drawable/app_icon.xml",
+      "java/res/drawable/control_focus.xml",
+      "java/res/drawable/storage_card.xml",
+      "java/res/drawable/storage_external.xml",
+      "java/res/drawable/storage_internal.xml",
       "java/res/layout/activity_file_browser.xml",
       "java/res/layout/activity_main.xml",
       "java/res/layout/activity_player.xml",
       "java/res/layout/item_file.xml",
       "java/res/layout/item_storage.xml",
+      "java/res/values-television/dimens.xml",
+      "java/res/values/dimens.xml",
       "java/res/values/strings.xml",
+      "java/res/values/styles.xml",
     ]
   }
 }

@@ -6,7 +6,7 @@
     android:gravity="center_vertical"
     android:paddingLeft="12dp"
     android:paddingRight="12dp"
-    android:background="?android:attr/selectableItemBackground">
+    android:background="@android:color/transparent">
 
     <!-- Emoji icon -->
     <TextView
@@ -29,7 +29,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textSize="15sp"
-            android:textColor="#FF333333"
+            android:textColor="#F5F8FA"
             android:maxLines="1"
             android:ellipsize="middle" />
 
@@ -38,7 +38,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textSize="12sp"
-            android:textColor="#FF999999"
+            android:textColor="#B9C6D3"
             android:layout_marginTop="2dp"
             android:maxLines="1" />
 

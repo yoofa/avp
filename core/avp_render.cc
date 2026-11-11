@@ -7,6 +7,9 @@
 
 #include "avp_render.h"
 
+#include <algorithm>
+#include <limits>
+
 #include "base/ave_config.h"
 #include "base/logging.h"
 #include "base/task_util/default_task_runner_factory.h"
@@ -169,7 +172,7 @@ void AVPRender::Pause() {
 
 void AVPRender::Resume() {
   std::scoped_lock lock(mutex_);
-  if (running_ && paused_) {
+  if (running_ && (paused_ || preview_)) {
     paused_ = false;
     preview_ = false;
 
@@ -340,7 +343,12 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
       }
     } else {
       // too early, schedule next frame
-      next_render_delay_us = -late_us;
+      const double rate =
+          avsync_controller_ ? avsync_controller_->GetPlaybackRate() : 1.0;
+      const double delay_us = rate > 0 ? -static_cast<double>(late_us) / rate
+                                       : -static_cast<double>(late_us);
+      next_render_delay_us = static_cast<uint32_t>(
+          std::min(delay_us, double{std::numeric_limits<uint32_t>::max()}));
       AVE_LOG_IF(LS_INFO,
                  base::AveConfig::GetInstance().render_sync_logs_enabled())
           << "RenderSync video: action=wait pts_us=" << frame_pts_us

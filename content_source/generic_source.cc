@@ -287,7 +287,28 @@ size_t GenericSource::GetTrackCount() const {
 }
 
 status_t GenericSource::SelectTrack(size_t track_index, bool select) {
-  std::scoped_lock lock(lock_);
+  {
+    std::scoped_lock lock(lock_);
+    if (!looper_ || track_index >= sources_.size() ||
+        looper_->isCurrentThread()) {
+      return ave::INVALID_OPERATION;
+    }
+  }
+
+  // Serialize selection with read-ahead, which releases lock_ during I/O.
+  auto message =
+      std::make_shared<Message>(kWhatSelectTrack, shared_from_this());
+  message->setInt64("track_index", static_cast<int64_t>(track_index));
+  message->setInt32("select", select);
+  std::shared_ptr<Message> response;
+  status_t err = message->postAndWaitResponse(response);
+  if (err == ave::OK) {
+    AVE_CHECK(response && response->findInt32("err", &err));
+  }
+  return err;
+}
+
+status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
   if (track_index >= sources_.size()) {
     return ave::INVALID_OPERATION;
   }
@@ -327,10 +348,20 @@ status_t GenericSource::SelectTrack(size_t track_index, bool select) {
         return ave::OK;
       }
 
-      auto msg =
-          std::make_shared<Message>(kWhatChangeAVSource, shared_from_this());
-      msg->setInt32("track_index", static_cast<int32_t>(track_index));
-      msg->post();
+      // The player selects audio/video tracks before creating the decoders.
+      status_t status = source->Start(nullptr);
+      if (status != ave::OK) {
+        return status;
+      }
+      if (track->source) {
+        track->source->Stop();
+      }
+      track->index = track_index;
+      track->source = source;
+      track->packet_source = std::make_shared<PacketSource>(meta);
+      if (stream_type == MediaType::VIDEO) {
+        NotifyVideoSizeChanged(meta);
+      }
       return ave::OK;
     }
 
@@ -457,7 +488,7 @@ status_t GenericSource::InitFromDataSource() {
     }
 
     if (track != nullptr) {
-      track->index = i;
+      track->index = sources_.size() - 1;
       track->source = source;
       track->packet_source = std::make_shared<PacketSource>(format);
     }
@@ -811,14 +842,23 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
       break;
     }
 
+    case kWhatSelectTrack:
     case kWhatSeek: {
-      int64_t seek_time_us = -1;
-      int32_t mode = -1;
-      AVE_CHECK(message->findInt64("seek_time_us", &seek_time_us));
-      AVE_CHECK(message->findInt32("mode", &mode));
-
-      std::shared_ptr<Message> response = std::make_shared<Message>();
-      status_t err = DoSeek(seek_time_us, static_cast<SeekMode>(mode));
+      status_t err;
+      if (message->what() == kWhatSelectTrack) {
+        int64_t track_index = 0;
+        int32_t select = 0;
+        AVE_CHECK(message->findInt64("track_index", &track_index));
+        AVE_CHECK(message->findInt32("select", &select));
+        err = OnSelectTrack(static_cast<size_t>(track_index), select != 0);
+      } else {
+        int64_t seek_time_us = -1;
+        int32_t mode = -1;
+        AVE_CHECK(message->findInt64("seek_time_us", &seek_time_us));
+        AVE_CHECK(message->findInt32("mode", &mode));
+        err = DoSeek(seek_time_us, static_cast<SeekMode>(mode));
+      }
+      auto response = std::make_shared<Message>();
       response->setInt32("err", err);
 
       std::shared_ptr<ReplyToken> replyID;

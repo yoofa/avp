@@ -1,31 +1,47 @@
-<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#FFFAFAFA">
+    android:paddingStart="@dimen/screen_inset_horizontal"
+    android:paddingEnd="@dimen/screen_inset_horizontal"
+    android:paddingTop="@dimen/screen_inset_vertical"
+    android:paddingBottom="@dimen/screen_inset_vertical"
+    android:background="#111820">
 
-    <!-- Top bar: back button + breadcrumbs + media-only toggle -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical">
+
+        <Button
+            android:id="@+id/btnMenu"
+            style="@style/AvpControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Menu" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="12dp"
+            android:text="Browse media"
+            android:textColor="#F5F8FA"
+            android:textSize="22sp" />
+
+    </LinearLayout>
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="48dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:background="#FF1976D2"
-        android:paddingLeft="4dp"
-        android:paddingRight="8dp">
+        android:gravity="center_vertical">
 
-        <TextView
+        <Button
             android:id="@+id/btnBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:gravity="center"
-            android:text="◀"
-            android:textColor="@android:color/white"
-            android:textSize="18sp"
-            android:clickable="true"
-            android:focusable="true"
-            android:background="?android:attr/selectableItemBackground" />
+            style="@style/AvpControl"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:text="Up" />
 
         <HorizontalScrollView
             android:id="@+id/breadcrumbScroll"
@@ -39,68 +55,40 @@
                 android:id="@+id/breadcrumbContainer"
                 android:layout_width="wrap_content"
                 android:layout_height="match_parent"
-                android:orientation="horizontal"
                 android:gravity="center_vertical"
-                android:paddingLeft="4dp" />
-
+                android:orientation="horizontal" />
         </HorizontalScrollView>
-
-        <CheckBox
-            android:id="@+id/cbMediaOnly"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Media"
-            android:textColor="@android:color/white"
-            android:checked="true"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/btnOpenUrl"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:gravity="center"
-            android:text="URL"
-            android:textColor="@android:color/white"
-            android:textSize="14sp"
-            android:paddingLeft="8dp"
-            android:paddingRight="8dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:background="?android:attr/selectableItemBackground" />
-
     </LinearLayout>
 
-    <!-- File list -->
-    <ListView
-        android:id="@+id/listView"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:divider="#FFE0E0E0"
-        android:dividerHeight="1px" />
+        android:layout_weight="1">
 
-    <!-- Empty state -->
-    <TextView
-        android:id="@+id/tvEmpty"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="center"
-        android:text="No media files found"
-        android:textSize="16sp"
-        android:textColor="#FF999999"
-        android:visibility="gone" />
+        <ListView
+            android:id="@+id/listView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="#253340"
+            android:dividerHeight="1dp"
+            android:listSelector="@drawable/control_focus" />
 
-    <!-- Bottom status bar -->
+        <TextView
+            android:id="@+id/tvEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="No media files found"
+            android:textSize="16sp"
+            android:visibility="gone" />
+    </FrameLayout>
+
     <TextView
         android:id="@+id/tvStatus"
         android:layout_width="match_parent"
         android:layout_height="32dp"
         android:gravity="center_vertical"
-        android:paddingLeft="12dp"
-        android:background="#FFE8E8E8"
-        android:textSize="12sp"
-        android:textColor="#FF666666" />
-
+        android:paddingStart="12dp"
+        android:textColor="#B9C6D3"
+        android:textSize="14sp" />
 </LinearLayout>
