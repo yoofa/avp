@@ -192,18 +192,19 @@ void AVPPassthroughDecoder::OnResume() {
 
 void AVPPassthroughDecoder::OnFlush() {
   AVE_LOG(LS_VERBOSE) << "OnFlush";
-  DoFlush(true /* notifyComplete */);
+  ++buffer_generation_;
+  skip_rendering_until_media_time_us_ = -1;
+  aggregate_buffer_.reset();
+  pending_audio_access_unit_.reset();
+  pending_audio_err_ = OK;
+  pending_buffers_to_drain_ = 0;
+  cached_bytes_ = 0;
+  reached_eos_ = false;
 }
 
 void AVPPassthroughDecoder::OnShutdown() {
-  AVE_LOG(LS_VERBOSE) << "OnShutdown";
-  ++buffer_generation_;
-  skip_rendering_until_media_time_us_ = -1;
+  OnFlush();
   reached_eos_ = true;
-
-  if (avp_render_) {
-    avp_render_->Flush();
-  }
 }
 
 bool AVPPassthroughDecoder::IsStaleReply(const std::shared_ptr<Message>& msg) {
@@ -449,22 +450,6 @@ void AVPPassthroughDecoder::OnBufferConsumed(int32_t size) {
                       << pending_buffers_to_drain_ << ", consumed: " << size
                       << ", cachedBytes=" << cached_bytes_;
   OnRequestInputBuffers();
-}
-
-void AVPPassthroughDecoder::DoFlush(bool /*notifyComplete*/) {
-  ++buffer_generation_;
-  skip_rendering_until_media_time_us_ = -1;
-  aggregate_buffer_.reset();
-  pending_audio_access_unit_ = nullptr;
-  pending_audio_err_ = OK;
-
-  if (avp_render_) {
-    avp_render_->Flush();
-  }
-
-  pending_buffers_to_drain_ = 0;
-  cached_bytes_ = 0;
-  reached_eos_ = false;
 }
 
 void AVPPassthroughDecoder::onMessageReceived(

@@ -20,6 +20,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import io.github.yoofa.AveConfig;
 import io.github.yoofa.avp.AvpPlayer;
 import io.github.yoofa.avp.SeekMode;
 import io.github.yoofa.avp.TrackInfo;
@@ -175,6 +176,7 @@ public class PlayerActivity extends Activity {
             builder.setAudioPassthroughPolicy(settings.passthrough()).setAudioOnly(audioOnly);
             AvpPlayer opening = builder.build();
             player = opening;
+            AveConfig.setSeekLogsEnabled(settings.seekLogsEnabled());
             if (uri != null) {
                 try (AssetFileDescriptor file =
                         getContentResolver().openAssetFileDescriptor(uri, "r")) {
@@ -232,7 +234,9 @@ public class PlayerActivity extends Activity {
                                     p,
                                     () -> {
                                         seeking = false;
-                                        updatePosition(p.getCurrentPosition());
+                                        if (!scrubbing && !keyboardScrub) {
+                                            updatePosition(p.getCurrentPosition());
+                                        }
                                     }));
             opening.setOnErrorListener(
                     (p, error) -> {

@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <memory>
 #include <queue>
+#include <type_traits>
 
 #include "base/task_util/task_runner.h"
 #include "base/task_util/task_runner_factory.h"
@@ -26,7 +27,8 @@ struct RenderEvent {
   virtual ~RenderEvent() = default;
   // rendered is true if the audio frame is rendered to sink or video frame is
   // too late rendered is false if the video frame need be rendered by source
-  virtual void OnRenderEvent(bool render) = 0;
+  // Returns whether the requested output submission succeeded.
+  virtual bool OnRenderEvent(bool render) = 0;
 };
 
 namespace avp_render_impl {
@@ -38,7 +40,14 @@ class ClosureEvent : public RenderEvent {
       : closure_(std::forward<Closure>(closure)) {}
 
  private:
-  void OnRenderEvent(bool render) override { closure_(render); }
+  bool OnRenderEvent(bool render) override {
+    if constexpr (std::is_same_v<std::invoke_result_t<Closure&, bool>, bool>) {
+      return closure_(render);
+    } else {
+      closure_(render);
+      return render;
+    }
+  }
   std::decay_t<Closure> closure_;
 };
 
@@ -107,6 +116,9 @@ class AVPRender {
    * @brief Starts the renderer.
    */
   virtual void Start() EXCLUDES(mutex_);
+  void StartPaused() EXCLUDES(mutex_);
+  // Stop accepting frames until the decoder has acknowledged its flush.
+  virtual void SuspendForSeek() EXCLUDES(mutex_);
 
   /**
    * @brief Stops the renderer.
@@ -115,6 +127,7 @@ class AVPRender {
   // Final worker-thread barrier; invoke while the derived renderer is alive.
   void Shutdown();
   void PreviewOneFrame();
+  void LogNextSeekFrame(int64_t seek_id) EXCLUDES(mutex_);
 
   /**
    * @brief Pauses the renderer.
@@ -186,6 +199,8 @@ class AVPRender {
     return avsync_controller_;
   }
 
+  void ResumeLocked() REQUIRES(mutex_);
+
   bool IsRunningLocked() const REQUIRES(mutex_) { return running_; }
 
   bool IsPausedLocked() const REQUIRES(mutex_) { return paused_; }
@@ -210,15 +225,8 @@ class AVPRender {
    * @param entry The queue entry to release.
    * @param render Whether to render the frame.
    */
-  static void ReleaseFrame(QueueEntry& entry, bool render);
-
-  /**
-   * @brief Calculates render delay for a frame.
-   * @param frame The media frame to calculate delay for.
-   * @return Late in microseconds.
-   */
-  int64_t CalculateRenderLateUs(const std::shared_ptr<media::MediaFrame>& frame)
-      REQUIRES(mutex_);
+  static bool ReleaseFrame(QueueEntry& entry, bool render);
+  void ConsumeFrame(bool establish_video_clock = false) REQUIRES(mutex_);
 
   IAVSyncController* avsync_controller_ GUARDED_BY(mutex_);
   int64_t update_generation_ GUARDED_BY(mutex_);
@@ -230,6 +238,7 @@ class AVPRender {
   // dropping for the very first frame, which may arrive late due to codec
   // startup latency while the audio clock has already advanced.
   size_t frames_rendered_count_ GUARDED_BY(mutex_) = 0;
+  int64_t pending_seek_log_id_ GUARDED_BY(mutex_) = 0;
 
   static constexpr size_t kMaxQueueSize = 100;  // Prevent memory overflow
                                                 // Frame queue management

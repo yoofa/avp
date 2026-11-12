@@ -12,6 +12,7 @@ final class PlaybackSettings {
     private static final String PASSTHROUGH = "audio_passthrough";
     private static final String AUDIO_ONLY = "audio_only";
     private static final String MEDIA_ONLY = "media_only";
+    private static final String SEEK_LOGS = "seek_logs";
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -33,6 +34,10 @@ final class PlaybackSettings {
         return preferences.getBoolean(MEDIA_ONLY, true);
     }
 
+    boolean seekLogsEnabled() {
+        return preferences.getBoolean(SEEK_LOGS, false);
+    }
+
     void show(Runnable onMediaFilterChanged) {
         boolean previousMediaOnly = mediaOnly();
         String[] policies = {"Always PCM", "Prefer passthrough", "Auto (Dolby / DTS)"};
@@ -42,6 +47,7 @@ final class PlaybackSettings {
         options.setPadding(padding, padding / 2, padding, 0);
         addSwitch(options, "Audio only", AUDIO_ONLY, audioOnly(), padding * 2);
         addSwitch(options, "Media only", MEDIA_ONLY, previousMediaOnly, padding * 2);
+        addSwitch(options, "Detailed seek logs", SEEK_LOGS, seekLogsEnabled(), padding * 2);
         new AlertDialog.Builder(context)
                 .setTitle("Settings")
                 .setSingleChoiceItems(

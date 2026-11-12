@@ -172,6 +172,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   void ReplyToWaiters();
   void UpdateOutput(bool playing);
   void BeginSeek(int64_t time_us, SeekMode mode, bool notify = true);
+  void ActivatePendingSeek();
   void ContinueSeek();
   void CompleteSeek(status_t error);
   void CompletePlayback();
@@ -227,7 +228,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   std::shared_ptr<AVPDecoderBase> video_decoder_;
   std::shared_ptr<AVPAudioRender> audio_render_;
   std::shared_ptr<AVPVideoRender> video_render_;
-  std::shared_ptr<IAVSyncController> sync_controller_;
+  std::shared_ptr<AVSyncControllerImpl> sync_controller_;
 
   std::atomic<PlayerState> public_state_{PlayerState::kIdle};
   PlayerStateMachine fsm_;
@@ -249,6 +250,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
     int64_t time_us;
     SeekMode mode;
     bool notify;
+    int64_t started_us = 0;
   };
   std::optional<SeekRequest> pending_seek_;
   std::optional<SeekRequest> active_seek_;

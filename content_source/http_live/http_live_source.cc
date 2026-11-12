@@ -514,12 +514,19 @@ status_t HttpLiveSource::SelectTrack(size_t /* track_index */,
   return INVALID_OPERATION;
 }
 
-status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode /* mode */) {
+status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
   {
     std::scoped_lock lock(lock_);
     if (playlist_.is_live || playlist_.segments.empty()) {
       return INVALID_OPERATION;
     }
+
+    if (duration_us_ > 0) {
+      seek_time_us = std::min(seek_time_us, duration_us_ - 1);
+    }
+    AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+        << "[ave_seek] HttpLiveSource seek: target_us=" << seek_time_us
+        << " requested_mode=" << SeekModeToString(mode);
 
     for (auto& track : tracks_) {
       if (track.packet_source) {
@@ -547,6 +554,12 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode /* mode */) {
         if (accumulated_us + segment.duration_us > seek_time_us) {
           stream->next_segment_sequence = segment.sequence;
           stream->next_segment_start_time_us = accumulated_us;
+          AVE_LOG_IF(LS_INFO,
+                     base::AveConfig::GetInstance().seek_logs_enabled())
+              << "[ave_seek] HttpLiveSource seek segment: stream="
+              << (stream == &primary_stream_ ? "primary" : "audio")
+              << " sequence=" << segment.sequence
+              << " start_us=" << accumulated_us;
           stream_found_segment = true;
           found_segment = true;
           break;

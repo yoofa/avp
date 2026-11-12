@@ -455,9 +455,10 @@ status_t FFmpegDemuxer::ReadAnAvPacket(size_t index) {
       }
     }
 
+    const bool requested_track = std::cmp_equal(pkt.stream_index, index);
     av_packet_unref(&pkt);
 
-    if (std::cmp_equal(pkt.stream_index, index)) {
+    if (requested_track) {
       break;
     }
   }
@@ -465,15 +466,49 @@ status_t FFmpegDemuxer::ReadAnAvPacket(size_t index) {
   return err;
 }
 
-status_t FFmpegDemuxer::ReadAvFrame(
-    std::shared_ptr<MediaFrame>& packet,
-    size_t index,
-    const MediaSource::ReadOptions* /*options*/) {
+status_t FFmpegDemuxer::ReadAvFrame(std::shared_ptr<MediaFrame>& packet,
+                                    size_t index,
+                                    const MediaSource::ReadOptions* options) {
   if (index >= tracks_.size()) {
     return ave::UNKNOWN_ERROR;
   }
 
-  // TODO(youfa) readOption
+  int64_t seek_time_us = 0;
+  MediaSource::ReadOptions::SeekMode mode;
+  if (options && options->GetSeekTo(&seek_time_us, &mode)) {
+    auto* stream = av_format_context_->streams[index];
+    int64_t timestamp =
+        av_rescale_q(seek_time_us, AV_TIME_BASE_Q, stream->time_base);
+    int flags = mode == MediaSource::ReadOptions::SEEK_NEXT_SYNC
+                    ? 0
+                    : AVSEEK_FLAG_BACKWARD;
+    if (mode == MediaSource::ReadOptions::SEEK_CLOSEST_SYNC ||
+        mode == MediaSource::ReadOptions::SEEK_CLOSEST) {
+      const int before =
+          av_index_search_timestamp(stream, timestamp, AVSEEK_FLAG_BACKWARD);
+      const int after = av_index_search_timestamp(stream, timestamp, 0);
+      const auto* previous = avformat_index_get_entry(stream, before);
+      const auto* next = avformat_index_get_entry(stream, after);
+      if (next && (!previous || next->timestamp - timestamp <
+                                    timestamp - previous->timestamp)) {
+        timestamp = next->timestamp;
+      } else if (previous) {
+        timestamp = previous->timestamp;
+      }
+    }
+    const int result = av_seek_frame(av_format_context_,
+                                     static_cast<int>(index), timestamp, flags);
+    if (result < 0) {
+      AVE_LOG(LS_WARNING) << "[ave_seek] FFmpeg seek failed: target_us="
+                          << seek_time_us << " status=" << result;
+      return media::ERROR_UNSUPPORTED;
+    }
+    for (auto& track : tracks_) {
+      track.packets.clear();
+      if (track.bsf_ctx)
+        av_bsf_flush(track.bsf_ctx);
+    }
+  }
 
   while (tracks_[index].PacketSize() == 0) {
     auto st = ReadAnAvPacket(index);

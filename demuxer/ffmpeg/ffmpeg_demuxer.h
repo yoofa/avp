@@ -46,6 +46,7 @@ class FFmpegDemuxer : public Demuxer {
                           size_t trackIndex) override;
   std::shared_ptr<ave::media::MediaSource> GetTrack(size_t trackIndex) override;
   const char* name() override;
+  bool SeekAffectsAllTracks() const override { return true; }
 
   // Internal init
   status_t Init();

@@ -32,7 +32,11 @@ class AVSyncControllerImpl : public IAVSyncController {
   /**
    * @copydoc IAVSyncController::GetMasterClock
    */
-  int64_t GetMasterClock() const override;
+  int64_t GetMasterClock(int64_t unanchored_us = 0) const override;
+
+  void OnVideoFrameRendered(int64_t pts_us, bool preview) override;
+  int64_t GetPlaybackPosition() const;
+  void ResetForSeek(int64_t target_us);
 
   void Reanchor(int64_t media_pts_us,
                 int64_t sys_time_us,
@@ -91,6 +95,8 @@ class AVSyncControllerImpl : public IAVSyncController {
   bool paused_;
   int64_t pause_sys_time_us_;
   int64_t pause_media_pts_us_;
+  // Requested or preview position while the output clock is unanchored.
+  int64_t seek_position_us_ = 0;
   float playback_rate_;
   ClockType clock_type_;
 };

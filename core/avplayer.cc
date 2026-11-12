@@ -11,6 +11,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include "base/ave_config.h"
 #include "base/buffer.h"
 #include "base/byte_utils.h"
 #include "base/checks.h"
@@ -22,6 +23,7 @@
 
 #include "media/foundation/media_errors.h"
 #include "media/foundation/media_meta.h"
+#include "media/foundation/media_utils.h"
 
 #include "media/audio/audio_format.h"
 #include "media/codec/codec_id.h"
@@ -298,7 +300,7 @@ status_t AvPlayer::GetCurrentPosition(int* msec) {
     *msec = 0;
     return ave::OK;
   }
-  int64_t position_us = sync_controller_->GetMasterClock();
+  int64_t position_us = sync_controller_->GetPlaybackPosition();
   if (position_us < 0) {
     position_us = 0;
   }
@@ -456,18 +458,19 @@ status_t AvPlayer::InstantiateDecoder(
   }
 
   std::string mime = format->mime();
-  if (format->stream_type() == MediaType::AUDIO) {
-    AVE_LOG(LS_INFO) << "InstantiateDecoder: audio mime=" << mime
+  const auto stream_type = format->stream_type();
+  const char* stream_tag = media::get_media_type_log_tag(stream_type);
+  if (stream_type == MediaType::AUDIO) {
+    AVE_LOG(LS_INFO) << stream_tag << " InstantiateDecoder: mime=" << mime
                      << " sample_rate=" << format->sample_rate()
                      << " bitrate=" << format->bitrate();
-  } else if (format->stream_type() == MediaType::VIDEO) {
-    AVE_LOG(LS_INFO) << "InstantiateDecoder: video mime=" << mime
+  } else if (stream_type == MediaType::VIDEO) {
+    AVE_LOG(LS_INFO) << stream_tag << " InstantiateDecoder: mime=" << mime
                      << " width=" << format->width()
                      << " height=" << format->height()
                      << " bitrate=" << format->bitrate();
   } else {
-    AVE_LOG(LS_INFO) << "InstantiateDecoder: mime=" << mime << " stream_type="
-                     << static_cast<int>(format->stream_type());
+    AVE_LOG(LS_INFO) << stream_tag << " InstantiateDecoder: mime=" << mime;
   }
 
   // Determine decoder type — check if passthrough should be used for audio.
@@ -687,7 +690,6 @@ void AvPlayer::OnStart() {
 
   if (!has_audio) {
     sync_controller_->SetClockType(IAVSyncController::ClockType::kSystem);
-    sync_controller_->UpdateAnchor(0, base::TimeMicros(), 0);
   }
 
   if (!has_audio && !has_video) {
@@ -838,6 +840,11 @@ void AvPlayer::HandleFlushComplete(bool audio) {
   auto& progress = audio ? flushing_audio_ : flushing_video_;
   if (progress == FLUSHING_DECODER) {
     progress = FLUSHED;
+    AVE_LOG_IF(LS_INFO, active_seek_ &&
+                            base::AveConfig::GetInstance().seek_logs_enabled())
+        << media::get_media_type_log_tag(audio ? MediaType::AUDIO
+                                               : MediaType::VIDEO)
+        << " [ave_seek] Seek decoder flush complete: id=" << seek_generation_;
   }
 }
 
@@ -858,7 +865,11 @@ void AvPlayer::FlushDecoder(bool audio) {
   ++scan_sources_generation_;
   scan_sources_pending_ = false;
   (audio ? flushing_audio_ : flushing_video_) = FLUSHING_DECODER;
-  decoder->Flush();
+  const auto stream_type = audio ? MediaType::AUDIO : MediaType::VIDEO;
+  AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+      << media::get_media_type_log_tag(stream_type)
+      << " [ave_seek] Decoder flush queued: id=" << seek_generation_;
+  decoder->Flush(seek_generation_, stream_type);
 }
 
 class AvPlayer::SourceNotify : public ContentSource::Notify {
@@ -1106,6 +1117,9 @@ void AvPlayer::BeginCleanup() {
   ClearQueryMetadata();
   ++scan_sources_generation_;
   scan_sources_pending_ = false;
+  AVE_LOG_IF(LS_INFO,
+             active_seek_ && base::AveConfig::GetInstance().seek_logs_enabled())
+      << "[ave_seek] Seek cancelled: id=" << seek_generation_;
   ++seek_generation_;
   active_seek_.reset();
   pending_seek_.reset();
@@ -1177,28 +1191,57 @@ void AvPlayer::BeginSeek(int64_t time_us, SeekMode mode, bool notify) {
   if (active_seek_) {
     return;
   }
+  ActivatePendingSeek();
+  ++stream_generation_;
+  AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+      << "[ave_seek] Seek flush: id=" << seek_generation_
+      << " audio=" << (audio_decoder_ != nullptr)
+      << " video=" << (video_decoder_ != nullptr)
+      << " playing=" << (CurrentState() == State::kPlaying);
+  source_->Pause();
+  UpdateOutput(false);
+  // Reject old frames and unblock producers before flushing the decoders.
+  const bool log_seek = base::AveConfig::GetInstance().seek_logs_enabled();
+  const auto suspend = [&](AVPRender& render, MediaType stream_type) {
+    const int64_t start_us = log_seek ? base::TimeMicros() : 0;
+    render.SuspendForSeek();
+    AVE_LOG_IF(LS_INFO, log_seek)
+        << media::get_media_type_log_tag(stream_type)
+        << " [ave_seek] Renderer flush complete: id=" << seek_generation_
+        << " elapsed_us=" << base::TimeMicros() - start_us;
+  };
+  if (audio_render_) {
+    suspend(*audio_render_, MediaType::AUDIO);
+  }
+  if (video_render_) {
+    suspend(*video_render_, MediaType::VIDEO);
+  }
+  sync_controller_->ResetForSeek(time_us);
+  PerformDecoderFlush();
+  ContinueSeek();
+}
+
+void AvPlayer::ActivatePendingSeek() {
   active_seek_ = pending_seek_;
   pending_seek_.reset();
   ++seek_generation_;
-  ++stream_generation_;
-  source_->Pause();
-  UpdateOutput(false);
-  // Stop rejects frames and unblocks audio producers before the decoder
-  // reaches its Flush message. Keep the renderer objects for resumption.
-  if (audio_render_) {
-    audio_render_->Stop();
-  }
-  if (video_render_) {
-    video_render_->Stop();
-  }
-  PerformDecoderFlush();
-  ContinueSeek();
+  active_seek_->started_us = base::TimeMicros();
+  AVE_LOG(LS_INFO) << "[ave_seek] Seek start: id=" << seek_generation_
+                   << " target_us=" << active_seek_->time_us
+                   << " mode=" << SeekModeToString(active_seek_->mode);
 }
 
 void AvPlayer::ContinueSeek() {
   if (!active_seek_ || source_seek_pending_ || cleanup_active_ ||
       flushing_audio_ != NONE || flushing_video_ != NONE) {
     return;
+  }
+  if (pending_seek_) {
+    AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+        << "[ave_seek] Seek superseded: id=" << seek_generation_;
+    // Outputs are still suspended. Only the latest source position matters.
+    ActivatePendingSeek();
+    sync_controller_->ResetForSeek(active_seek_->time_us);
   }
   source_seek_pending_ = true;
   auto done =
@@ -1207,49 +1250,59 @@ void AvPlayer::ContinueSeek() {
   done->setInt64("operation", seek_generation_);
   auto source = source_;
   auto request = *active_seek_;
-  callback_runner_->PostTask([source, request, done] {
+  AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+      << "[ave_seek] Seek source queued: id=" << seek_generation_
+      << " wait_us=" << base::TimeMicros() - request.started_us;
+  const auto seek_id = seek_generation_;
+  callback_runner_->PostTask([source, request, done, seek_id] {
+    const bool log_seek = base::AveConfig::GetInstance().seek_logs_enabled();
+    const int64_t start_us = log_seek ? base::TimeMicros() : 0;
+    AVE_LOG_IF(LS_INFO, log_seek)
+        << "[ave_seek] Seek source begin: id=" << seek_id
+        << " target_us=" << request.time_us;
     const status_t result = source->SeekTo(request.time_us, request.mode);
+    AVE_LOG_IF(LS_INFO, log_seek)
+        << "[ave_seek] Seek source end: id=" << seek_id << " status=" << result
+        << " source_us=" << base::TimeMicros() - start_us;
     done->setInt32(kError, result);
     done->post();
   });
 }
 
 void AvPlayer::CompleteSeek(status_t error) {
-  const auto request = *active_seek_;
-  active_seek_.reset();
   source_seek_pending_ = false;
   if (pending_seek_) {
-    const auto next = *pending_seek_;
-    BeginSeek(next.time_us, next.mode, next.notify);
-    return;  // Superseded requests do not produce SeekComplete.
+    ContinueSeek();
+    return;
   }
+  const auto request = *active_seek_;
+  active_seek_.reset();
   if (error != OK) {
+    AVE_LOG(LS_WARNING) << "[ave_seek] Seek failed: id=" << seek_generation_
+                        << " target_us=" << request.time_us
+                        << " status=" << error;
     HandleDecoderError(error);
     return;
   }
   RefreshQueryMetadata();
   audio_eos_ = video_eos_ = false;
-  if (sync_controller_) {
-    const float rate = sync_controller_->GetPlaybackRate();
-    sync_controller_->Reset();
-    sync_controller_->SetPlaybackRate(rate);
-    sync_controller_->UpdateAnchor(request.time_us, base::TimeMicros(),
-                                   request.time_us);
-    sync_controller_->SetClockType(audio_decoder_
-                                       ? IAVSyncController::ClockType::kAudio
-                                       : IAVSyncController::ClockType::kSystem);
-    sync_controller_->Pause();
-  }
-  if (audio_render_) {
-    audio_render_->Flush();
-    audio_render_->Start();
-    audio_render_->Pause();
-  }
+  sync_controller_->SetClockType(audio_decoder_
+                                     ? IAVSyncController::ClockType::kAudio
+                                     : IAVSyncController::ClockType::kSystem);
+  if (audio_render_)
+    audio_render_->StartPaused();
+  if (video_render_)
+    video_render_->StartPaused();
   if (video_render_) {
-    video_render_->Flush();
-    video_render_->Start();
-    video_render_->Pause();
+    video_render_->LogNextSeekFrame(seek_generation_);
   }
+  if (audio_render_ &&
+      (!video_render_ || base::AveConfig::GetInstance().seek_logs_enabled())) {
+    audio_render_->LogNextSeekFrame(seek_generation_);
+  }
+  AVE_LOG(LS_INFO) << "[ave_seek] Seek complete: id=" << seek_generation_
+                   << " target_us=" << request.time_us
+                   << " elapsed_us=" << base::TimeMicros() - request.started_us;
   output_paused_ = true;
   if (CurrentState() == State::kPlaying) {
     source_->Resume();

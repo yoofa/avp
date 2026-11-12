@@ -95,10 +95,10 @@ class GenericSource : public Handler, public ContentSource {
   void OnPrepare() REQUIRES(lock_);
   void PostReadBuffer(MediaType track_type) REQUIRES(lock_);
   void OnReadBuffer(const std::shared_ptr<Message>& message) REQUIRES(lock_);
-  void ReadBuffer(MediaType track_type,
-                  int64_t seek_time_us = -1ll,
-                  SeekMode seek_mode = SeekMode::SEEK_PREVIOUS_SYNC,
-                  int64_t* actual_time_us = nullptr) REQUIRES(lock_);
+  status_t ReadBuffer(MediaType track_type,
+                      int64_t seek_time_us = -1ll,
+                      SeekMode seek_mode = SeekMode::SEEK_PREVIOUS_SYNC,
+                      int64_t* first_pts_us = nullptr) REQUIRES(lock_);
   status_t OnSelectTrack(size_t track_index, bool select) REQUIRES(lock_);
   status_t DoSeek(int64_t seek_time_us, SeekMode mode) REQUIRES(lock_);
 

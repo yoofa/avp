@@ -36,7 +36,9 @@ class MockAVSyncController : public IAVSyncController {
     update_count_++;
   }
 
-  int64_t GetMasterClock() const override { return current_time_us_; }
+  int64_t GetMasterClock(int64_t = 0) const override {
+    return current_time_us_;
+  }
   void SetPlaybackRate(float rate) override { playback_rate_ = rate; }
   float GetPlaybackRate() const override { return playback_rate_; }
   void SetClockType(ClockType type) override { clock_type_ = type; }

@@ -118,9 +118,37 @@ void AVSyncControllerImpl::Reanchor(int64_t media_pts_us,
       << " max_media_time_us=" << max_media_time_us_ << " paused=" << paused_;
 }
 
-int64_t AVSyncControllerImpl::GetMasterClock() const {
+int64_t AVSyncControllerImpl::GetMasterClock(int64_t unanchored_us) const {
   std::scoped_lock lock(mutex_);
+  if (max_media_time_us_ == -1) {
+    return unanchored_us;
+  }
   return GetMasterClockLocked(GetCurrentSystemTimeUs());
+}
+
+int64_t AVSyncControllerImpl::GetPlaybackPosition() const {
+  std::scoped_lock lock(mutex_);
+  return max_media_time_us_ == -1
+             ? seek_position_us_
+             : GetMasterClockLocked(GetCurrentSystemTimeUs());
+}
+
+void AVSyncControllerImpl::OnVideoFrameRendered(int64_t pts_us, bool preview) {
+  std::scoped_lock lock(mutex_);
+  if (max_media_time_us_ != -1) {
+    return;
+  }
+  if (clock_type_ == ClockType::kSystem) {
+    anchor_media_pts_us_ = pts_us;
+    anchor_sys_time_us_ = GetCurrentSystemTimeUs();
+    max_media_time_us_ = std::max<int64_t>(0, pts_us);
+    if (paused_) {
+      pause_media_pts_us_ = pts_us;
+      pause_sys_time_us_ = anchor_sys_time_us_;
+    }
+  } else if (preview && paused_) {
+    seek_position_us_ = pts_us;
+  }
 }
 
 int64_t AVSyncControllerImpl::GetMasterClockLocked(int64_t now_us) const {
@@ -199,8 +227,19 @@ void AVSyncControllerImpl::Reset() {
   paused_ = false;
   pause_sys_time_us_ = 0;
   pause_media_pts_us_ = 0;
+  seek_position_us_ = 0;
   playback_rate_ = 1.0f;
   clock_type_ = ClockType::kAudio;
+}
+
+void AVSyncControllerImpl::ResetForSeek(int64_t target_us) {
+  std::scoped_lock lock(mutex_);
+  max_media_time_us_ = -1;
+  paused_ = true;
+  pause_sys_time_us_ = GetCurrentSystemTimeUs();
+  anchor_sys_time_us_ = pause_sys_time_us_;
+  pause_media_pts_us_ = 0;
+  seek_position_us_ = target_us;
 }
 
 }  // namespace player

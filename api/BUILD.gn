@@ -53,6 +53,7 @@ ave_library("default_demuxer_factory") {
 ave_library("player_interface") {
   sources = [
     "player.h",
+    "player_interface.cc",
     "player_interface.h",
   ]
   deps = [

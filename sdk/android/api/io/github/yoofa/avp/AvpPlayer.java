@@ -558,7 +558,6 @@ public class AvpPlayer {
 
     @CalledByNative
     private void onNativeSeekComplete() {
-        Log.i(TAG, "onNativeSeekComplete");
         if (onSeekCompleteListener != null) {
             onSeekCompleteListener.onSeekComplete(this);
         }

@@ -157,24 +157,8 @@ void AVPAudioRender::Start() {
   {
     std::scoped_lock lock(mutex_);
 
-    // Reset audio pacing state on every fresh start so the new session
-    // measures ahead-ness relative to its own start time.
-    audio_pacing_start_time_us_ = 0;
-    audio_pacing_start_pts_us_ = 0;
-    passthrough_media_start_pts_us_ = 0;
-    passthrough_last_written_end_pts_us_ = 0;
-    passthrough_media_start_pts_valid_ = false;
-    passthrough_position_started_ = false;
-    ++passthrough_position_poll_generation_;
-    passthrough_position_poll_pending_ = false;
+    ResetOutputPositionLocked();
     audio_track_started_ = false;
-    last_position_log_time_us_ = 0;
-    last_played_frames_ = 0;
-    pcm_media_start_pts_us_ = 0;
-    pcm_last_written_end_pts_us_ = 0;
-    pcm_last_position_poll_time_us_ = 0;
-    pcm_media_start_pts_valid_ = false;
-    last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
 
     if (audio_sink_ready_ && audio_track_) {
       if (IsCompressedOutputLocked()) {
@@ -192,6 +176,15 @@ void AVPAudioRender::Start() {
 void AVPAudioRender::Stop() {
   {
     std::scoped_lock lock(mutex_);
+
+    // A partial write is cached outside the renderer queue. Discard it
+    // before a new timeline can use its PTS as the audio clock origin.
+    AVE_LOG_IF(LS_INFO, cached_frame_ &&
+                            base::AveConfig::GetInstance().seek_logs_enabled())
+        << "Audio stop: discarding partial frame pts_us="
+        << cached_frame_->pts().us_or(-1)
+        << " remaining_bytes=" << cached_frame_->size();
+    cached_frame_.reset();
 
     if (audio_track_) {
       ++passthrough_position_poll_generation_;
@@ -223,58 +216,59 @@ void AVPAudioRender::Pause() {
 }
 
 void AVPAudioRender::Resume() {
-  {
-    std::scoped_lock lock(mutex_);
-
-    if (audio_track_) {
-      if (audio_track_started_) {
-        status_t result = audio_track_->Start();
-        if (result == OK) {
-          AVE_LOG(LS_VERBOSE) << "Audio track resumed";
-          if (IsCompressedOutputLocked()) {
-            MaybeScheduleCompressedPositionPollLocked();
-          }
-        } else {
-          AVE_LOG(LS_ERROR)
-              << "Failed to resume audio track, error: " << result;
-        }
-      } else if (IsCompressedOutputLocked()) {
-        AVE_LOG(LS_INFO)
-            << "Resume requested before compressed track start; waiting for "
-               "preroll";
-      }
-    }
+  std::scoped_lock lock(mutex_);
+  if (audio_track_ && audio_track_started_) {
+    const status_t result = audio_track_->Start();
+    AVE_LOG_IF(LS_ERROR, result != OK)
+        << "Failed to resume audio track, error: " << result;
   }
-  AVPRender::Resume();
+  ResumeLocked();
+  MaybeScheduleCompressedPositionPollLocked();
+}
+
+void AVPAudioRender::ResetOutputPositionLocked() {
+  audio_pacing_start_time_us_ = 0;
+  audio_pacing_start_pts_us_ = 0;
+  passthrough_media_start_pts_us_ = 0;
+  passthrough_last_written_end_pts_us_ = 0;
+  passthrough_media_start_pts_valid_ = false;
+  passthrough_position_started_ = false;
+  ++passthrough_position_poll_generation_;
+  passthrough_position_poll_pending_ = false;
+  last_position_log_time_us_ = 0;
+  last_played_frames_ = 0;
+  pcm_media_start_pts_us_ = 0;
+  pcm_last_written_end_pts_us_ = 0;
+  pcm_last_position_poll_time_us_ = 0;
+  pcm_timestamp_wait_start_us_ = 0;
+  pcm_media_start_pts_valid_ = false;
+  last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
+}
+
+void AVPAudioRender::FlushAudioLocked() {
+  AVE_LOG_IF(LS_INFO, cached_frame_ &&
+                          base::AveConfig::GetInstance().seek_logs_enabled())
+      << "[ave_seek] Audio flush: discarding partial frame pts_us="
+      << cached_frame_->pts().us_or(-1)
+      << " remaining_bytes=" << cached_frame_->size();
+  cached_frame_.reset();
+  ResetOutputPositionLocked();
+  if (audio_track_)
+    audio_track_->Flush();
+}
+
+void AVPAudioRender::SuspendForSeek() {
+  // Stop the queue without stopping the already paused AudioTrack. In
+  // particular, stop() on offload has drain semantics.
+  AVPRender::Stop();
+  std::scoped_lock lock(mutex_);
+  FlushAudioLocked();
 }
 
 void AVPAudioRender::Flush() {
   {
     std::scoped_lock lock(mutex_);
-
-    // Reset audio pacing so the next burst of frames after a seek/flush is
-    // measured from the new position, not the old one.
-    audio_pacing_start_time_us_ = 0;
-    audio_pacing_start_pts_us_ = 0;
-    passthrough_media_start_pts_us_ = 0;
-    passthrough_last_written_end_pts_us_ = 0;
-    passthrough_media_start_pts_valid_ = false;
-    passthrough_position_started_ = false;
-    ++passthrough_position_poll_generation_;
-    passthrough_position_poll_pending_ = false;
-    audio_track_started_ = false;
-    last_position_log_time_us_ = 0;
-    last_played_frames_ = 0;
-    pcm_media_start_pts_us_ = 0;
-    pcm_last_written_end_pts_us_ = 0;
-    pcm_last_position_poll_time_us_ = 0;
-    pcm_media_start_pts_valid_ = false;
-    last_timestamp_quality_ = media::AudioTimestampQuality::UNKNOWN;
-
-    if (audio_track_) {
-      audio_track_->Flush();
-      AVE_LOG(LS_VERBOSE) << "Audio track flushed";
-    }
+    FlushAudioLocked();
   }
   AVPRender::Flush();
 }
@@ -377,6 +371,9 @@ uint64_t AVPAudioRender::RenderFrameInternal(
   if (frame_to_write && frame_to_write->eos() && requested_size == 0) {
     AVE_LOG(LS_INFO)
         << "RenderFrameInternal[AUDIO]: EOS frame, skipping audio track write";
+    if (is_compressed && passthrough_media_start_pts_valid_) {
+      StartAudioTrackLocked("compressed end of stream");
+    }
     if (master_stream_) {
       UpdateSyncAnchor(frame_to_write);
     }
@@ -417,6 +414,10 @@ uint64_t AVPAudioRender::RenderFrameInternal(
   // non-blocking write instead; the existing cached-frame path retries a full
   // sink in 5 ms without holding up clock-anchor updates.
   ssize_t bytes_written = WriteAudioData(frame_to_write);
+  if (is_compressed && bytes_written >= 0) {
+    MaybeStartCompressedTrackLocked(frame_to_write, bytes_written,
+                                    requested_size);
+  }
   if (bytes_written > 0) {
     total_bytes_written_ += bytes_written;
     const bool full_frame_written =
@@ -436,11 +437,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
     }
 
     if (is_compressed) {
-      MaybeStartCompressedTrackLocked(frame_to_write, bytes_written,
-                                      requested_size);
-      if (audio_track_started_) {
-        MaybeScheduleCompressedPositionPollLocked();
-      }
+      MaybeScheduleCompressedPositionPollLocked();
     }
 
     if (full_frame_written) {
@@ -556,8 +553,7 @@ void AVPAudioRender::MaybeStartCompressedTrackLocked(
     const std::shared_ptr<media::MediaFrame>& frame,
     ssize_t bytes_written,
     size_t requested_size) {
-  if (!IsCompressedOutputLocked() || audio_track_started_ || !audio_track_ ||
-      bytes_written <= 0 || !frame) {
+  if (!frame || !audio_track_) {
     return;
   }
 
@@ -566,9 +562,15 @@ void AVPAudioRender::MaybeStartCompressedTrackLocked(
     return;
   }
 
-  if (!passthrough_media_start_pts_valid_) {
+  if (bytes_written > 0 && !passthrough_media_start_pts_valid_) {
     passthrough_media_start_pts_us_ = audio_info->pts.us();
     passthrough_media_start_pts_valid_ = true;
+  }
+  if (audio_track_started_)
+    return;
+  if (bytes_written == 0) {
+    StartAudioTrackLocked("compressed sink backpressure");
+    return;
   }
 
   const int64_t frame_duration_us =
@@ -595,8 +597,8 @@ void AVPAudioRender::MaybeScheduleCompressedPositionPollLocked(
     uint32_t delay_us) {
   if (!task_runner_ || !master_stream_ || !audio_track_ ||
       !audio_track_started_ || !IsCompressedOutputLocked() ||
-      !IsRunningLocked() || IsPausedLocked() ||
-      passthrough_position_poll_pending_) {
+      !passthrough_media_start_pts_valid_ || !IsRunningLocked() ||
+      IsPausedLocked() || passthrough_position_poll_pending_) {
     return;
   }
 
@@ -608,11 +610,12 @@ void AVPAudioRender::MaybeScheduleCompressedPositionPollLocked(
 
 void AVPAudioRender::OnCompressedPositionPoll(int32_t generation) {
   std::scoped_lock lock(mutex_);
+  if (generation != passthrough_position_poll_generation_)
+    return;
   passthrough_position_poll_pending_ = false;
 
-  if (generation != passthrough_position_poll_generation_ || !master_stream_ ||
-      !audio_track_ || !audio_track_started_ || !IsCompressedOutputLocked() ||
-      !IsRunningLocked() || IsPausedLocked()) {
+  if (!master_stream_ || !audio_track_ || !audio_track_started_ ||
+      !IsCompressedOutputLocked() || !IsRunningLocked() || IsPausedLocked()) {
     return;
   }
 
@@ -805,9 +808,9 @@ ssize_t AVPAudioRender::WriteAudioData(
     return -1;
   }
 
-  mutex_.unlock();
-  ssize_t bytes_written = track->Write(data, size, false);
-  mutex_.lock();
+  // The queue entry and cached frame remain in use until this write is
+  // committed. Serialize the non-blocking write with stop and flush.
+  const ssize_t bytes_written = track->Write(data, size, false);
 
   AVE_LOG(LS_VERBOSE) << "WriteAudioData: requested=" << size
                       << " written=" << bytes_written;

@@ -81,6 +81,7 @@ class AVPAudioRender : public AVPRender {
    * @brief Starts the audio renderer.
    */
   void Start() override EXCLUDES(mutex_);
+  void SuspendForSeek() override EXCLUDES(mutex_);
 
   /**
    * @brief Stops the audio renderer.
@@ -169,6 +170,8 @@ class AVPAudioRender : public AVPRender {
 
   bool IsCompressedOutputLocked() const REQUIRES(mutex_);
   status_t StartAudioTrackLocked(const char* reason) REQUIRES(mutex_);
+  void ResetOutputPositionLocked() REQUIRES(mutex_);
+  void FlushAudioLocked() REQUIRES(mutex_);
   void MaybeStartCompressedTrackLocked(
       const std::shared_ptr<media::MediaFrame>& frame,
       ssize_t bytes_written,

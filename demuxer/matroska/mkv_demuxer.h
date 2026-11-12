@@ -80,6 +80,7 @@ class MkvDemuxer : public Demuxer {
                           size_t track_index) override;
   std::shared_ptr<MediaSource> GetTrack(size_t track_index) override;
   const char* name() override;
+  bool SeekAffectsAllTracks() const override { return true; }
 
   // Probes file and parses header elements. Called after construction.
   status_t Init();
@@ -110,6 +111,7 @@ class MkvDemuxer : public Demuxer {
   void EnqueueFramesFromBlock(libmatroska::KaxInternalBlock& block,
                               uint64_t duration_scale_units = 0);
   void ParseCues(libmatroska::KaxCues* cues);
+  void LoadSeekCues();
   MkvTrack* FindTrackByNumber(uint32_t track_num);
 
   std::shared_ptr<MediaMeta> source_format_;
@@ -123,6 +125,7 @@ class MkvDemuxer : public Demuxer {
   uint64_t timecode_scale_ = 1000000;  // default to 1ms in nanoseconds
   int64_t duration_us_ = -1;
   uint64_t first_cluster_offset_ = 0;
+  uint64_t cues_offset_ = 0;
 
   // Sequential parsing state
   int upper_level_ = 0;

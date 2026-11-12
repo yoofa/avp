@@ -37,6 +37,8 @@ enum SeekMode : int32_t {
   NONBLOCKING = 16,
 };
 
+const char* SeekModeToString(SeekMode mode);
+
 /**
  * @brief Interface for AV Sync Controller (master clock).
  *        Maintains the main media clock, updated by audio renderer, and
@@ -74,9 +76,11 @@ class IAVSyncController {
 
   /**
    * @brief Get the current master clock time (media time in microseconds).
-   * @return The current master clock time in microseconds.
+   * @param unanchored_us Value to return until output establishes the clock.
    */
-  virtual int64_t GetMasterClock() const = 0;
+  virtual int64_t GetMasterClock(int64_t unanchored_us = 0) const = 0;
+
+  virtual void OnVideoFrameRendered(int64_t /* pts_us */, bool /* preview */) {}
 
   /**
    * @brief Set the playback rate.

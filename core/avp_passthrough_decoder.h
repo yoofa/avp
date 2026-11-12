@@ -75,7 +75,6 @@ class AVPPassthroughDecoder : public AVPDecoderBase {
   status_t FetchInputData(std::shared_ptr<MediaFrame>& packet);
   void OnInputBufferFilled(const std::shared_ptr<MediaFrame>& packet);
   void OnBufferConsumed(int32_t size);
-  void DoFlush(bool notifyComplete);
 
   int64_t skip_rendering_until_media_time_us_;
   bool reached_eos_;

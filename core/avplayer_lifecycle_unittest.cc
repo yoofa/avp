@@ -572,7 +572,24 @@ TEST_F(PlayerLifecycleTest, SeeksCoalesceAndWaitForFlushAndSource) {
   source->seek.Open();
   EXPECT_TRUE(WaitFor([&] { return events->seek == 1; }));
   EXPECT_EQ(source->position, 30000000);
+  EXPECT_EQ(source->seeks, 1);
+  EXPECT_EQ(decoder->flushes, 1);
   EXPECT_EQ(player->GetState(), PlayerState::kPlaying);
+}
+TEST_F(PlayerLifecycleTest, SeekQueuedDuringSourceIoReusesSuspendedOutput) {
+  Play();
+  auto decoder = player->Decoder();
+  source->seek.Close();
+  player->SeekTo(10000, SEEK_PREVIOUS_SYNC);
+  ASSERT_TRUE(WaitFor([&] { return source->seek.entered.load(); }));
+  player->SeekTo(20000, SEEK_PREVIOUS_SYNC);
+  Barrier();
+  source->seek.Open();
+  ASSERT_TRUE(WaitFor([&] { return events->seek == 1; }));
+  EXPECT_EQ(source->seeks, 2);
+  EXPECT_EQ(source->position, 20000000);
+  EXPECT_EQ(decoder->flushes, 1);
+  EXPECT_TRUE(WaitFor([&] { return decoder->resumes == 1; }));
 }
 TEST_F(PlayerLifecycleTest, PausedSeekPreservesPause) {
   Play();

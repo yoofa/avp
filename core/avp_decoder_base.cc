@@ -9,8 +9,11 @@
 #include <unistd.h>
 #include <memory>
 
+#include "base/ave_config.h"
 #include "base/checks.h"
 #include "base/logging.h"
+#include "base/time_utils.h"
+#include "media/foundation/media_utils.h"
 #include "media/foundation/message.h"
 #include "message_def.h"
 
@@ -91,8 +94,12 @@ void AVPDecoderBase::Preview() {
   msg->post();
 }
 
-void AVPDecoderBase::Flush() {
+void AVPDecoderBase::Flush(int64_t seek_id, media::MediaType stream_type) {
   auto msg(std::make_shared<Message>(kWhatFlush, shared_from_this()));
+  if (seek_id != 0) {
+    msg->setInt64("seek_id", seek_id);
+    msg->setInt32(kMediaType, static_cast<int32_t>(stream_type));
+  }
   msg->post();
 }
 
@@ -187,11 +194,29 @@ void AVPDecoderBase::onMessageReceived(const std::shared_ptr<Message>& msg) {
       break;
     }
     case kWhatFlush: {
+      int64_t seek_id = 0;
+      int32_t stream_type = static_cast<int32_t>(media::MediaType::UNKNOWN);
+      const bool log_seek =
+          base::AveConfig::GetInstance().seek_logs_enabled() &&
+          msg->findInt64("seek_id", &seek_id);
+      const int64_t start_us = log_seek ? base::TimeMicros() : 0;
+      if (log_seek) {
+        msg->findInt32(kMediaType, &stream_type);
+      }
+      AVE_LOG_IF(LS_INFO, log_seek)
+          << media::get_media_type_log_tag(
+                 static_cast<media::MediaType>(stream_type))
+          << " [ave_seek] Decoder flush begin: id=" << seek_id;
       int64_t generation = 0;
       notify_->findInt64("stream_generation", &generation);
       notify_->setInt64("stream_generation", generation + 1);
       OnPause();
       OnFlush();
+      AVE_LOG_IF(LS_INFO, log_seek)
+          << media::get_media_type_log_tag(
+                 static_cast<media::MediaType>(stream_type))
+          << " [ave_seek] Decoder flush end: id=" << seek_id
+          << " elapsed_us=" << base::TimeMicros() - start_us;
       auto done = notify_->dup();
       done->setInt32(kWhat, kWhatFlushComplete);
       done->post();

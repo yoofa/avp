@@ -57,6 +57,34 @@ TEST_F(AVSyncControllerTest, InitialState) {
   EXPECT_EQ(controller_->GetClockType(), IAVSyncController::ClockType::kAudio);
 }
 
+TEST_F(AVSyncControllerTest, SeekPreviewDoesNotAnchorAudioClock) {
+  controller_->UpdateAnchor(8000000, 0, 9000000);
+  controller_->ResetForSeek(2700000);
+  EXPECT_EQ(controller_->GetPlaybackPosition(), 2700000);
+  EXPECT_EQ(controller_->GetMasterClock(-1), -1);
+
+  controller_->OnVideoFrameRendered(2000000, true);
+  EXPECT_EQ(controller_->GetPlaybackPosition(), 2000000);
+  EXPECT_EQ(controller_->GetMasterClock(-1), -1);
+
+  controller_->Resume();
+  controller_->Reanchor(1980000, 0, 2200000);
+  EXPECT_EQ(controller_->GetPlaybackPosition(), 1980000);
+}
+
+TEST_F(AVSyncControllerTest, SeekPreviewAnchorsPausedSystemClock) {
+  controller_->SetClockType(IAVSyncController::ClockType::kSystem);
+  controller_->SetPlaybackRate(2.0f);
+  controller_->ResetForSeek(2700000);
+  controller_->OnVideoFrameRendered(2000000, true);
+  controller_->AdvanceTime(100000);
+  EXPECT_EQ(controller_->GetMasterClock(), 2000000);
+
+  controller_->Resume();
+  controller_->AdvanceTime(100000);
+  EXPECT_EQ(controller_->GetMasterClock(), 2200000);
+}
+
 TEST_F(AVSyncControllerTest, UpdateAnchor) {
   const int64_t media_pts = 1000000;       // 1 second
   const int64_t sys_time = 5000000;        // 5 seconds

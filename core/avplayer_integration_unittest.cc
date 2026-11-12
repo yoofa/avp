@@ -13,7 +13,13 @@ namespace ave::player {
 namespace {
 class VideoCounter : public media::VideoRender {
  public:
-  void OnFrame(const std::shared_ptr<media::MediaFrame>&) override { ++frames; }
+  void OnFrame(const std::shared_ptr<media::MediaFrame>& frame) override {
+    last_pts_us = frame->pts().us_or(-1);
+    last_width = frame->width();
+    ++frames;
+  }
+  std::atomic<int64_t> last_pts_us{-1};
+  std::atomic<int> last_width{0};
   std::atomic<int> frames{0};
 };
 class IntegrationEvents : public Player::Listener {
@@ -122,10 +128,12 @@ TEST_F(RealPlayerIntegrationTest, SelectVideoTrackBeforePlayback) {
   ASSERT_EQ(player->GetTrackCount(), 2U);
   const int width = player->GetTrackInfo(0)->width();
   ASSERT_NE(width, player->GetTrackInfo(1)->width());
+  ASSERT_NE(player->GetVideoWidth(), width);
   ASSERT_EQ(player->SelectTrack(0, true), OK);
   ASSERT_TRUE(Wait([&] { return player->GetVideoWidth() == width; }));
   player->Start();
   ASSERT_TRUE(Wait([&] { return sink->frames > 0; }));
+  EXPECT_EQ(sink->last_width, width);
   EXPECT_EQ(player->SelectTrack(1, true), INVALID_OPERATION);
   ASSERT_TRUE(Wait([&] { return events->completed == 1; }));
 
@@ -134,6 +142,80 @@ TEST_F(RealPlayerIntegrationTest, SelectVideoTrackBeforePlayback) {
   EXPECT_EQ(player->GetState(), PlayerState::kPaused);
   player->Start();
   ASSERT_TRUE(Wait([&] { return events->completed == 2; }));
+}
+// AVP_TEST_SEEK_VIDEO is a video-only MP4 with a keyframe every two seconds.
+TEST_F(RealPlayerIntegrationTest,
+       SeekLandsOnPreviousKeyframeAndPlaybackAdvances) {
+  const char* path = std::getenv("AVP_TEST_SEEK_VIDEO");
+  if (!path) {
+    GTEST_SKIP() << "Set AVP_TEST_SEEK_VIDEO to an MP4 with two-second GOPs";
+  }
+  auto sink = std::make_shared<VideoCounter>();
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(sink);
+  player->SetDataSource(path, {});
+  player->Prepare();
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return sink->frames > 0; }));
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+
+  player->SeekTo(2700, SEEK_PREVIOUS_SYNC);
+  ASSERT_TRUE(Wait([&] { return events->seek == 1; }));
+  ASSERT_TRUE(Wait([&] {
+    return sink->last_pts_us >= 2000000 && sink->last_pts_us <= 2120000;
+  }));
+  const int64_t preview_pts_us = sink->last_pts_us;
+  int position_ms = -1;
+  ASSERT_TRUE(Wait([&] {
+    return player->GetCurrentPosition(&position_ms) == OK &&
+           position_ms == preview_pts_us / 1000;
+  }));
+
+  player->Start();
+  ASSERT_TRUE(
+      Wait([&] { return sink->last_pts_us > preview_pts_us + 150000; }));
+  player->SeekTo(500, SEEK_PREVIOUS_SYNC);
+  ASSERT_TRUE(Wait([&] { return events->seek == 2; }));
+  ASSERT_TRUE(Wait(
+      [&] { return sink->last_pts_us >= 0 && sink->last_pts_us < 500000; }));
+  EXPECT_EQ(events->error, OK);
+}
+
+TEST_F(RealPlayerIntegrationTest, RapidSeeksRenderLatestTargetAndResume) {
+  const char* path = std::getenv("AVP_TEST_SEEK_VIDEO");
+  if (!path) {
+    GTEST_SKIP() << "Set AVP_TEST_SEEK_VIDEO to a video with two-second GOPs";
+  }
+  auto sink = std::make_shared<VideoCounter>();
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(sink);
+  player->SetDataSource(path, {});
+  player->Prepare();
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return sink->frames > 0; }));
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+
+  for (int i = 0; i < 32; ++i) {
+    ASSERT_EQ(player->SeekTo(i % 2 == 0 ? 500 : 6700, SEEK_PREVIOUS_SYNC), OK);
+  }
+  ASSERT_EQ(player->SeekTo(4700, SEEK_PREVIOUS_SYNC), OK);
+  ASSERT_TRUE(Wait([&] {
+    return events->seek > 0 && sink->last_pts_us >= 4000000 &&
+           sink->last_pts_us <= 4120000;
+  })) << "last video PTS (us): "
+      << sink->last_pts_us;
+  EXPECT_EQ(player->GetState(), PlayerState::kPaused);
+  const int64_t preview_pts_us = sink->last_pts_us;
+  player->Start();
+  ASSERT_TRUE(
+      Wait([&] { return sink->last_pts_us > preview_pts_us + 150000; }));
+  EXPECT_EQ(events->error, OK);
 }
 }  // namespace
 }  // namespace ave::player

@@ -11,7 +11,9 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string_view>
+#include <utility>
 
 #include "base/ave_config.h"
 #include "base/logging.h"
@@ -72,6 +74,7 @@ bool DetectDolbyVision(const uint8_t* data,
 #include <matroska/KaxCluster.h>
 #include <matroska/KaxCues.h>
 #include <matroska/KaxCuesData.h>
+#include <matroska/KaxSeekHead.h>
 #include <matroska/KaxSegment.h>
 #include <matroska/KaxSemantic.h>
 #include <matroska/KaxTracks.h>
@@ -585,6 +588,15 @@ status_t MkvDemuxer::Init() {
                 {track_num, idx, meta, media_type, {}, def_dur_ns, source});
           }
         }
+      } else if (EbmlId(*child) == EBML_ID(KaxSeekHead)) {
+        auto* seek_head = static_cast<KaxSeekHead*>(child);
+        seek_head->ReadData(stream_->I_O(), SCOPE_ALL_DATA);
+        if (auto* entry = seek_head->FindFirstOf(EBML_INFO(KaxCues))) {
+          if (const int64_t offset = entry->Location(); offset >= 0) {
+            cues_offset_ =
+                segment_->GetGlobalPosition(static_cast<uint64_t>(offset));
+          }
+        }
       } else if (EbmlId(*child) == EBML_ID(KaxCues)) {
         auto* cues = static_cast<KaxCues*>(child);
         cues->ReadData(stream_->I_O(), SCOPE_ALL_DATA);
@@ -592,6 +604,7 @@ status_t MkvDemuxer::Init() {
       } else if (EbmlId(*child) == EBML_ID(KaxCluster)) {
         first_cluster_offset_ = child->GetElementPosition();
         stream_->I_O().setFilePointer(first_cluster_offset_);
+        delete child;
         break;
       } else {
         child->SkipData(*stream_, EBML_CLASS_CONTEXT(KaxSegment));
@@ -665,20 +678,25 @@ status_t MkvDemuxer::ReadFrame(size_t track_index,
         t.packet_queue.clear();
       }
 
-      // 2. Perform seek to position
+      LoadSeekCues();
       uint64_t target_file_pos = first_cluster_offset_;
       if (!cues_.empty()) {
-        auto it = std::upper_bound(cues_.begin(), cues_.end(),
-                                   static_cast<uint64_t>(seek_time_us),
-                                   [](uint64_t time, const MkvCue& cue) {
-                                     return time < cue.time_us;
-                                   });
-        if (it != cues_.begin()) {
-          --it;
-          target_file_pos = it->file_pos;
-        } else {
-          target_file_pos = cues_.front().file_pos;
+        const auto target_us = static_cast<uint64_t>(seek_time_us);
+        const auto after =
+            std::lower_bound(cues_.begin(), cues_.end(), target_us,
+                             [](const MkvCue& cue, uint64_t time) {
+                               return cue.time_us < time;
+                             });
+        auto cue = after;
+        if (after == cues_.end() ||
+            (after != cues_.begin() && after->time_us != target_us &&
+             (mode == MediaSource::ReadOptions::SEEK_PREVIOUS_SYNC ||
+              (mode != MediaSource::ReadOptions::SEEK_NEXT_SYNC &&
+               target_us - std::prev(after)->time_us <=
+                   after->time_us - target_us)))) {
+          --cue;
         }
+        target_file_pos = cue->file_pos;
       }
 
       stream_->I_O().setFilePointer(target_file_pos);
@@ -834,6 +852,35 @@ void MkvDemuxer::EnqueueFramesFromBlock(KaxInternalBlock& block,
     frame->SetStreamType(track->type);
 
     track->packet_queue.push_back(std::move(frame));
+  }
+}
+
+void MkvDemuxer::LoadSeekCues() {
+  if (!cues_.empty() || cues_offset_ == 0)
+    return;
+
+  // Tail cues need only be read on the first seek.
+  const auto offset = std::exchange(cues_offset_, 0);
+  off64_t file_size = 0;
+  if (data_source_->GetSize(&file_size) != OK || file_size <= 0 ||
+      offset >= static_cast<uint64_t>(file_size)) {
+    return;
+  }
+
+  try {
+    stream_->I_O().setFilePointer(static_cast<int64_t>(offset));
+    int upper = 0;
+    std::unique_ptr<EbmlElement> element(stream_->FindNextElement(
+        EBML_CLASS_CONTEXT(KaxSegment), upper,
+        static_cast<uint64_t>(file_size) - offset, true));
+    if (element && element->GetElementPosition() == offset &&
+        EbmlId(*element) == EBML_ID(KaxCues)) {
+      auto* cues = static_cast<KaxCues*>(element.get());
+      cues->ReadData(stream_->I_O(), SCOPE_ALL_DATA);
+      ParseCues(cues);
+    }
+  } catch (...) {
+    AVE_LOG(LS_WARNING) << "Matroska seek could not read cues";
   }
 }
 

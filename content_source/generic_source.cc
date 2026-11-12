@@ -9,12 +9,14 @@
 #include <memory>
 #include <string>
 
+#include "base/ave_config.h"
 #include "base/checks.h"
 #include "base/data_source/file_source.h"
 #include "base/errors.h"
 #include "base/logging.h"
 #include "media/foundation/looper.h"
 #include "media/foundation/media_source.h"
+#include "media/foundation/media_utils.h"
 #include "media/foundation/message.h"
 
 #include "../api/content_source/content_source.h"
@@ -152,7 +154,6 @@ void GenericSource::Resume() {
 }
 
 status_t GenericSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
-  AVE_LOG(LS_VERBOSE) << "SeekTo: " << seek_time_us << ", mode: " << mode;
   auto message = std::make_shared<Message>(kWhatSeek, shared_from_this());
   message->setInt64("seek_time_us", seek_time_us);
   message->setInt32("mode", mode);
@@ -470,21 +471,22 @@ status_t GenericSource::InitFromDataSource() {
     sources_.push_back(source);
 
     Track* track = nullptr;
-    if (format->stream_type() == MediaType::AUDIO) {
-      AVE_LOG(LS_INFO) << "GenericSource track[" << i
-                       << "] audio mime=" << format->mime()
+    const auto stream_type = format->stream_type();
+    const char* stream_tag = media::get_media_type_log_tag(stream_type);
+    if (stream_type == MediaType::AUDIO) {
+      AVE_LOG(LS_INFO) << stream_tag << " GenericSource track[" << i
+                       << "] mime=" << format->mime()
                        << " sample_rate=" << format->sample_rate();
       track = &audio_track_;
-    } else if (format->stream_type() == MediaType::VIDEO) {
-      AVE_LOG(LS_INFO) << "GenericSource track[" << i
-                       << "] video mime=" << format->mime()
+    } else if (stream_type == MediaType::VIDEO) {
+      AVE_LOG(LS_INFO) << stream_tag << " GenericSource track[" << i
+                       << "] mime=" << format->mime()
                        << " width=" << format->width()
                        << " height=" << format->height();
       track = &video_track_;
     } else {
-      AVE_LOG(LS_INFO) << "GenericSource track[" << i
-                       << "] mime=" << format->mime() << " stream_type="
-                       << static_cast<int>(format->stream_type());
+      AVE_LOG(LS_INFO) << stream_tag << " GenericSource track[" << i
+                       << "] mime=" << format->mime();
     }
 
     if (track != nullptr) {
@@ -690,10 +692,10 @@ void GenericSource::OnReadBuffer(const std::shared_ptr<Message>& message) {
   ReadBuffer(track_type);
 }
 
-void GenericSource::ReadBuffer(MediaType track_type,
-                               int64_t seek_time_us,
-                               SeekMode seek_mode,
-                               int64_t* actual_time_us) {
+status_t GenericSource::ReadBuffer(MediaType track_type,
+                                   int64_t seek_time_us,
+                                   SeekMode seek_mode,
+                                   int64_t* first_pts_us) {
   size_t max_buffers = 1;
   Track* track = nullptr;
   switch (track_type) {
@@ -715,12 +717,8 @@ void GenericSource::ReadBuffer(MediaType track_type,
       break;
   }
 
-  if (track->source == nullptr) {
-    return;
-  }
-
-  if (actual_time_us != nullptr) {
-    *actual_time_us = seek_time_us;
+  if (track == nullptr || track->source == nullptr) {
+    return INVALID_OPERATION;
   }
 
   MediaSource::ReadOptions read_options;
@@ -741,7 +739,7 @@ void GenericSource::ReadBuffer(MediaType track_type,
     status_t err = ave::OK;
 
     // will unlock later, add reference
-    auto& source = track->source;
+    auto source = track->source;
 
     lock_.unlock();
     if (could_read_multiple) {
@@ -755,52 +753,67 @@ void GenericSource::ReadBuffer(MediaType track_type,
       }
     }
     lock_.lock();
-    // maybe reset, return;
+    read_options.ClearSeekTo();
     if (track->packet_source == nullptr) {
-      return;
+      return INVALID_OPERATION;
     }
 
-    size_t id = 0;
-    size_t count = media_packets.size();
-
-    for (; id < count; id++) {
-      auto& media_packet = media_packets[id];
-      track->packet_source->QueueAccessunit(media_packet);
-      num_buffer++;
-    }
-
-    if (err == ave::WOULD_BLOCK) {
-      break;
-    }
-    if (err != ave::OK) {
-      if (track->packet_source != nullptr) {
-        track->packet_source->SignalEOS(err);
+    for (const auto& packet : media_packets) {
+      if (num_buffer == 0 && first_pts_us && packet->pts().IsFinite()) {
+        *first_pts_us = packet->pts().us();
+        AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+            << media::get_media_type_log_tag(track_type)
+            << " [ave_seek] GenericSource first packet:"
+            << " track_seek_us=" << seek_time_us
+            << " first_pts_us=" << *first_pts_us;
       }
-      break;
+      track->packet_source->QueueAccessunit(packet);
+      ++num_buffer;
+    }
+
+    if (err != OK && err != WOULD_BLOCK) {
+      track->packet_source->SignalEOS(err);
+    }
+    if (err != OK || media_packets.empty()) {
+      return num_buffer > 0 ? OK : (err == OK ? WOULD_BLOCK : err);
     }
   }
+  return OK;
 }
 
 status_t GenericSource::DoSeek(int64_t seek_time_us, SeekMode mode) {
+  AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
+      << "[ave_seek] GenericSource seek: target_us=" << seek_time_us
+      << " mode=" << SeekModeToString(mode);
   if (audio_track_.packet_source) {
     audio_track_.packet_source->Clear();
   }
   if (video_track_.packet_source) {
     video_track_.packet_source->Clear();
   }
-  if (video_track_.source != nullptr) {
-    int64_t actual_time_us = 0;
-    ReadBuffer(MediaType::VIDEO, seek_time_us, mode, &actual_time_us);
 
-    if (mode != SeekMode::SEEK_CLOSEST) {
-      seek_time_us = std::max<int64_t>(0, actual_time_us);
+  int64_t video_time_us = seek_time_us;
+  if (video_track_.source) {
+    const status_t result =
+        ReadBuffer(MediaType::VIDEO, seek_time_us, mode, &video_time_us);
+    if (result != OK) {
+      return result;
     }
-    video_last_dequeue_time_us_ = actual_time_us;
+    video_last_dequeue_time_us_ = video_time_us;
   }
 
-  if (audio_track_.source != nullptr) {
-    ReadBuffer(MediaType::AUDIO, seek_time_us, mode);
-    audio_last_dequeue_time_us_ = seek_time_us;
+  if (audio_track_.source) {
+    const bool has_video = video_track_.source != nullptr;
+    const bool shared_seek = has_video && demuxer_->SeekAffectsAllTracks();
+    int64_t audio_time_us = video_time_us;
+    const status_t result =
+        ReadBuffer(MediaType::AUDIO,
+                   shared_seek ? -1 : std::max<int64_t>(0, video_time_us),
+                   has_video ? SEEK_PREVIOUS_SYNC : mode, &audio_time_us);
+    if (result != OK && !(has_video && result == media::ERROR_END_OF_STREAM)) {
+      return result;
+    }
+    audio_last_dequeue_time_us_ = audio_time_us;
   }
 
   if (subtitle_track_.source != nullptr) {
@@ -844,7 +857,8 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
 
     case kWhatSelectTrack:
     case kWhatSeek: {
-      status_t err;
+      status_t err{OK};
+      auto response = std::make_shared<Message>();
       if (message->what() == kWhatSelectTrack) {
         int64_t track_index = 0;
         int32_t select = 0;
@@ -858,7 +872,6 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
         AVE_CHECK(message->findInt32("mode", &mode));
         err = DoSeek(seek_time_us, static_cast<SeekMode>(mode));
       }
-      auto response = std::make_shared<Message>();
       response->setInt32("err", err);
 
       std::shared_ptr<ReplyToken> replyID;

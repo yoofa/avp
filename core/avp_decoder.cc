@@ -19,6 +19,7 @@
 #include "media/foundation/media_errors.h"
 #include "media/foundation/media_meta.h"
 #include "media/foundation/media_mimes.h"
+#include "media/foundation/media_utils.h"
 
 #include "message_def.h"
 
@@ -101,9 +102,8 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   format_ = format;
   auto mime = format->mime();
 
-  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: mime=" << mime
-                      << ", stream_type="
-                      << static_cast<int>(format->stream_type());
+  AVE_LOG(LS_VERBOSE) << media::get_media_type_log_tag(format->stream_type())
+                      << " AVPDecoder::OnConfigure: mime=" << mime;
 
   is_audio_ = !strncasecmp("audio/", mime.c_str(), 6);
   auto codec_id = ave::media::MimeToCodecId(mime.c_str());
@@ -584,11 +584,15 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
     avp_render_->RenderFrame(frame, [decoder, index, is_surface_mode,
                                      already_released, is_eos, notify,
                                      is_audio](bool rendered) {
+      bool submitted = rendered;
       if (!already_released) {
         // In both surface mode and buffer mode, release the output buffer
         // (with 'render=true' for surface mode). This throttles the codec
         // pipeline to the render queue speed.
-        decoder->ReleaseOutputBuffer(index, is_surface_mode && rendered);
+        const status_t result =
+            decoder->ReleaseOutputBuffer(index, is_surface_mode && rendered);
+        if (is_surface_mode && result != OK)
+          submitted = false;
       }
       if (is_eos) {
         AVE_LOG(LS_INFO) << "EOS frame rendered, notifying player, is_audio="
@@ -597,6 +601,7 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
         notify->setInt32("is_audio", is_audio ? 1 : 0);
         notify->post();
       }
+      return submitted;
     });
     AVE_LOG(LS_VERBOSE) << "HandleAnOutputBuffer: queuing frame to render, "
                         << "surface_mode=" << is_surface_mode

@@ -7,7 +7,12 @@
 
 #include "avp_audio_render.h"
 
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <future>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "base/logging.h"
@@ -81,6 +86,15 @@ class MockAudioTrack : public media::AudioTrack {
       return -1;
     }
 
+    if (before_write_)
+      before_write_();
+    if (flush_count_ > 0 && require_start_after_flush_ && !started_) {
+      return 0;
+    }
+    if (next_write_limit_) {
+      size = std::min(size, *next_write_limit_);
+      next_write_limit_.reset();
+    }
     const auto* bytes = static_cast<const uint8_t*>(buffer);
     last_write_data_.assign(bytes, bytes + size);
     bytes_written_ += size;
@@ -97,15 +111,28 @@ class MockAudioTrack : public media::AudioTrack {
     return OK;
   }
 
-  void Stop() override { started_ = false; }
-  void Flush() override { bytes_written_ = 0; }
+  void Stop() override {
+    started_ = false;
+    ++stop_count_;
+  }
+  void Flush() override {
+    bytes_written_ = 0;
+    ++flush_count_;
+  }
   void Pause() override { started_ = false; }
   void Close() override { ready_ = false; }
 
   // Test helper methods
   media::audio_config_t GetConfig() const { return config_; }
   size_t GetBytesWritten() const { return bytes_written_; }
+  void LimitNextWrite(size_t size) { next_write_limit_ = size; }
   bool IsStarted() const { return started_; }
+  int FlushCount() const { return flush_count_; }
+  int StopCount() const { return stop_count_; }
+  void RequireStartAfterFlush() { require_start_after_flush_ = true; }
+  void SetBeforeWrite(std::function<void()> callback) {
+    before_write_ = std::move(callback);
+  }
   const std::vector<uint8_t>& GetLastWriteData() const {
     return last_write_data_;
   }
@@ -130,6 +157,11 @@ class MockAudioTrack : public media::AudioTrack {
   media::AudioTimestamp timestamp_;
   uint32_t frames_written_ = 0;
   size_t bytes_written_ = 0;
+  std::optional<size_t> next_write_limit_;
+  std::function<void()> before_write_;
+  bool require_start_after_flush_ = false;
+  int flush_count_ = 0;
+  int stop_count_ = 0;
   int64_t start_time_us_ = 0;
   int64_t buffer_duration_us_ = 100000;
   std::vector<uint8_t> last_write_data_;
@@ -185,7 +217,9 @@ class MockAVSyncController : public IAVSyncController {
     update_count_++;
   }
 
-  int64_t GetMasterClock() const override { return current_time_us_; }
+  int64_t GetMasterClock(int64_t = 0) const override {
+    return current_time_us_;
+  }
   void SetPlaybackRate(float rate) override { playback_rate_ = rate; }
   float GetPlaybackRate() const override { return playback_rate_; }
   void SetClockType(ClockType type) override { clock_type_ = type; }
@@ -405,6 +439,121 @@ TEST_F(AVPAudioRenderTest, PcmAnchorUsesReportedBufferDurationAfterTimeout) {
   mock_task_runner_factory_->runner()->RunDueTasks();
 
   EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), 946'440);
+}
+
+TEST_F(AVPAudioRenderTest, SeekFlushDiscardsPartiallyWrittenPcm) {
+  ScopedAudioTestClock clock;
+  media::audio_config_t config = media::DefaultAudioConfig;
+  config.sample_rate = 44100;
+  config.channel_layout = media::CHANNEL_LAYOUT_STEREO;
+  config.format = media::AUDIO_FORMAT_PCM_16_BIT;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  audio_render_->Start();
+
+  auto track = mock_audio_device_->last_track();
+  auto* runner = mock_task_runner_factory_->runner();
+  track->LimitNextWrite(512);
+  audio_render_->RenderFrame(CreateTestAudioFrame(1'000'000));
+  runner->AdvanceTimeUs(1000);
+  runner->RunDueTasks();
+  ASSERT_EQ(track->GetBytesWritten(), 512u);
+
+  audio_render_->Pause();
+  audio_render_->SuspendForSeek();
+  audio_render_->StartPaused();
+  const int64_t seek_pts_us = 18'880'000;
+  track->SetPosition(0, media::AudioTimestampQuality::PRECISE);
+  audio_render_->RenderFrame(CreateTestAudioFrame(seek_pts_us));
+  runner->AdvanceTimeUs(1000);
+  runner->RunDueTasks();
+
+  EXPECT_EQ(track->GetBytesWritten(), 0u);
+  EXPECT_FALSE(track->IsStarted());
+  audio_render_->Resume();
+  runner->RunDueTasks();
+
+  EXPECT_EQ(track->GetBytesWritten(), 1024u);
+  EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), seek_pts_us);
+}
+
+TEST_F(AVPAudioRenderTest, SeekWaitsForInFlightAudioWrite) {
+  using namespace std::chrono_literals;
+
+  media::audio_config_t config = media::DefaultAudioConfig;
+  config.sample_rate = 44100;
+  config.channel_layout = media::CHANNEL_LAYOUT_STEREO;
+  config.format = media::AUDIO_FORMAT_PCM_16_BIT;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  audio_render_->Start();
+
+  auto track = mock_audio_device_->last_track();
+  auto* runner = mock_task_runner_factory_->runner();
+  std::promise<void> write_entered;
+  std::promise<void> finish_write;
+  auto write_can_finish = finish_write.get_future();
+  track->SetBeforeWrite([&] {
+    write_entered.set_value();
+    write_can_finish.wait();
+  });
+  bool rendered = false;
+  audio_render_->RenderFrame(CreateTestAudioFrame(1'000'000),
+                             [&](bool submitted) { rendered = submitted; });
+  auto render = std::async(std::launch::async, [&] { runner->RunDueTasks(); });
+  EXPECT_EQ(write_entered.get_future().wait_for(1s), std::future_status::ready);
+
+  std::promise<void> seek_entered;
+  auto seek = std::async(std::launch::async, [&] {
+    seek_entered.set_value();
+    audio_render_->Pause();
+    audio_render_->SuspendForSeek();
+  });
+  EXPECT_EQ(seek_entered.get_future().wait_for(1s), std::future_status::ready);
+  EXPECT_EQ(seek.wait_for(20ms), std::future_status::timeout);
+
+  finish_write.set_value();
+  render.get();
+  seek.get();
+  track->SetBeforeWrite({});
+  EXPECT_TRUE(rendered);
+  EXPECT_EQ(audio_render_->QueueSize(), 0u);
+  EXPECT_EQ(track->GetBytesWritten(), 0u);
+}
+
+TEST_F(AVPAudioRenderTest, SeekRestartsOffloadSinkOnceOnResume) {
+  ScopedAudioTestClock clock;
+  media::audio_config_t config = media::DefaultAudioConfig;
+  config.sample_rate = 44100;
+  config.channel_layout = media::CHANNEL_LAYOUT_STEREO;
+  config.format = media::AUDIO_FORMAT_AAC_LC;
+  config.offload_info.format = media::AUDIO_FORMAT_AAC_LC;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  audio_render_->Start();
+
+  auto track = mock_audio_device_->last_track();
+  auto* runner = mock_task_runner_factory_->runner();
+  track->RequireStartAfterFlush();
+  track->LimitNextWrite(2);
+  audio_render_->RenderFrame(CreateTestAACFrame(1'000'000, {1, 2, 3, 4}));
+  runner->RunDueTasks();
+  ASSERT_TRUE(track->IsStarted());
+
+  audio_render_->Pause();
+  audio_render_->SuspendForSeek();
+  audio_render_->StartPaused();
+  EXPECT_EQ(track->FlushCount(), 1);
+  EXPECT_EQ(track->StopCount(), 0);
+  EXPECT_FALSE(track->IsStarted());
+  const int64_t seek_pts_us = 9'078'000;
+  audio_render_->RenderFrame(CreateTestAACFrame(seek_pts_us, {5, 6, 7, 8}));
+  runner->RunDueTasks();
+  EXPECT_EQ(track->GetBytesWritten(), 0u);
+
+  track->SetPosition(1, media::AudioTimestampQuality::PRECISE);
+  audio_render_->Resume();
+  runner->RunDueTasks();
+  EXPECT_TRUE(track->IsStarted());
+  EXPECT_EQ(track->GetBytesWritten(), 4u);
+  EXPECT_GE(mock_avsync_controller_->GetAnchorMediaPts(), seek_pts_us);
 }
 
 TEST_F(AVPAudioRenderTest, NonMasterStream) {

@@ -44,6 +44,10 @@ class Demuxer {
 
   virtual const char* name() = 0;
 
+  // Demuxers with a shared read cursor reposition all tracks on a single seek.
+  // After seeking on video, GenericSource can read audio from that same cursor.
+  virtual bool SeekAffectsAllTracks() const { return false; }
+
  protected:
   std::shared_ptr<DataSource> data_source_;
 };

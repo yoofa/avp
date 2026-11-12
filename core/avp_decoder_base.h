@@ -46,7 +46,8 @@ class AVPDecoderBase : public Handler {
   void Join();
   void Resume();
   void Preview();
-  void Flush();
+  void Flush(int64_t seek_id = 0,
+             media::MediaType stream_type = media::MediaType::UNKNOWN);
   void Shutdown();
   /// Synchronous shutdown: blocks until OnShutdown() has fully executed on
   /// the decoder looper thread (codec stopped, buffers cleared). Safe to call

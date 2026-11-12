@@ -45,12 +45,14 @@ ave_library("avplayer") {
     ":avsync_controller",
     ":message_def",
     "../api:player_interface",
+    "//base:ave_config",
     "//base:byte_utils",
     "//base:logging",
     "//base:utils",
     "//base/system:ave_export",
     "//media/audio",
     "//media/codec",
+    "//media/foundation:media_utils",
     "//media/video:video_render",
   ]
 
@@ -89,6 +91,7 @@ ave_library("avp_render") {
     "//base:logging",
     "//base:task_util",
     "//media/foundation:media_frame",
+    "//media/foundation:media_utils",
   ]
 }
 
@@ -149,6 +152,7 @@ ave_library("avp_decoder") {
   deps += [
     "//media/foundation:media_frame",
     "//media/foundation:media_meta",
+    "//media/foundation:media_utils",
   ]
 }
 

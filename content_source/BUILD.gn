@@ -7,11 +7,13 @@ ave_library("generic_content_source") {
   ]
   deps = [
     "../api:api_content_source",
+    "../api:player_interface",
     "../core:packet_source",
     "//base:ave_config",
     "//base/data_source:file_source",
     "//media/foundation:handler",
     "//media/foundation:media_source",
+    "//media/foundation:media_utils",
   ]
 }
 
@@ -24,6 +26,7 @@ ave_library("http_live_content_source") {
   ]
   deps = [
     "../api:api_content_source",
+    "../api:player_interface",
     "../core:packet_source",
     "../demuxer/isobmff",
     "//base:logging",

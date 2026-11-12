@@ -357,7 +357,6 @@ void AvpPlayerJni::OnError(status_t error) {
 }
 
 void AvpPlayerJni::OnSeekComplete() {
-  AVE_LOG(LS_INFO) << "AvpPlayerJni::OnSeekComplete";
   JNIEnv* env = AttachCurrentThreadIfNeeded();
   Java_AvpPlayer_onNativeSeekComplete(env, j_player_);
 }
