@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Generate local fixtures and run AVP playback integration tests."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+WORKSPACE = Path(__file__).resolve().parents[2]
+APP = "io.github.yoofa.avpdemo"
+INSTRUMENTATION = f"{APP}.playbacktest/.PlaybackTest"
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def ffmpeg(*args):
+    run("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *args,
+        timeout=60)
+
+
+def make_video(path, seconds, audio=False):
+    inputs = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25"]
+    audio_options = []
+    if audio:
+        inputs += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"]
+        audio_options = ["-c:a", "aac", "-ac", "2"]
+    ffmpeg(*inputs, "-t", str(seconds), "-c:v", "libx264", "-threads:v", "1",
+           "-pix_fmt", "yuv420p", "-g", "50", "-sc_threshold", "0", "-bf", "0",
+           *audio_options, "-movflags", "+faststart", path)
+
+
+def run_host(args, fixtures):
+    run("ninja", "-C", args.out, "player_integration_unittests")
+    binary = args.out / "player_integration_unittests"
+    single = fixtures / "single.mp4"
+    multi = fixtures / "multi.mp4"
+    seek_mp4 = fixtures / "seek.mp4"
+    seek_mkv = fixtures / "seek.mkv"
+    make_video(single, 2)
+    make_video(seek_mp4, 8)
+    ffmpeg("-i", single, "-map", "0:v", "-map", "0:v", "-c:v:0", "copy",
+           "-filter:v:1", "scale=480:270", "-c:v:1", "libx264",
+           "-threads:v:1", "1", multi)
+    ffmpeg("-i", seek_mp4, "-c", "copy", seek_mkv)
+
+    env = os.environ.copy()
+    env.update(AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
+               AVP_TEST_SEEK_VIDEO=str(seek_mp4))
+    print("\n=== MP4 playback ===", flush=True)
+    run(binary, env=env, timeout=120)
+    print("\n=== Matroska seek ===", flush=True)
+    env["AVP_TEST_SEEK_VIDEO"] = str(seek_mkv)
+    run(binary, "--gtest_filter=*SeekLands*:*RapidSeeks*", env=env, timeout=120)
+
+
+def run_android(args, fixtures):
+    adb = ["adb", "-s", args.serial] if args.serial else ["adb"]
+    run(*adb, "get-state", timeout=10)
+    run("autoninja", "-C", args.out, "AvpDemo", "AvpPlaybackTest")
+    for apk in ("AvpDemo", "AvpPlaybackTest"):
+        run(*adb, "install", "-r", args.out / "apks" / f"{apk}.apk", timeout=120)
+
+    fixture = fixtures / "avp-seek.mp4"
+    make_video(fixture, 12, audio=True)
+    cache_name = f"avp-seek-{fixtures.name}.mp4"
+    # Copy straight into the test target's cache. No shared-storage permissions are needed.
+    try:
+        with fixture.open("rb") as data:
+            run(*adb, "shell", "-T", f"run-as {APP} sh -c 'cat > cache/{cache_name}'",
+                stdin=data, timeout=30)
+        print(f"\n=== Android {args.mode}: {args.seeks} stress seeks ===", flush=True)
+        # The device log buffer can wrap during the stress run.
+        with tempfile.TemporaryFile(mode="w+") as audio_log:
+            logcat = subprocess.Popen(
+                [*adb, "logcat", "-v", "threadtime", "-T", "1", "-s",
+                 "DefaultAudioSink:I"], stdout=audio_log)
+            try:
+                result = subprocess.run(
+                    [*adb, "shell", "am", "instrument", "-w", "-e", "mode",
+                     args.mode, "-e", "seeks", str(args.seeks), "-e", "fixture",
+                     cache_name, INSTRUMENTATION],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                    timeout=90 + args.seeks * 0.2)
+            finally:
+                logcat.terminate()
+                logcat.wait(timeout=10)
+            audio_log.seek(0)
+            logs = audio_log.read()
+        print(result.stdout, flush=True)
+        pid = re.search(r"^INSTRUMENTATION_RESULT: player_pid=(\d+)\s*$",
+                        result.stdout, re.MULTILINE)
+        if (result.returncode or not pid
+                or "INSTRUMENTATION_RESULT: avp_result=complete" not in result.stdout
+                or "INSTRUMENTATION_CODE: -1" not in result.stdout):
+            raise RuntimeError("Android playback test failed or the player process exited")
+
+        tracks = re.findall(
+            rf"^\S+\s+\S+\s+{pid[1]}\s+\d+\s+I DefaultAudioSink:\s+"
+            r"AudioTrack created: .* offloaded=(true|false)", logs, re.MULTILINE)
+        expected = "true" if args.mode == "offload" else "false"
+        if set(tracks) != {expected}:
+            raise RuntimeError(f"Could not verify {args.mode} AudioTrack; "
+                               f"observed offloaded={tracks}")
+        print(f"PASS: {args.mode}, verified AudioTrack offloaded={expected}", flush=True)
+    finally:
+        subprocess.run([*adb, "shell", "run-as", APP, "rm", "-f", f"cache/{cache_name}"],
+                       timeout=10, check=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="platform", required=True)
+    host = commands.add_parser("host", help="run Linux playback tests")
+    host.add_argument("--out", type=Path, default=WORKSPACE / "out/Default")
+    android = commands.add_parser("android", help="run Android device seek stress")
+    android.add_argument("--out", type=Path, default=WORKSPACE / "out/Debug_arm64")
+    android.add_argument("--serial", help="adb device serial (or set ANDROID_SERIAL)")
+    android.add_argument("--mode", choices=("pcm", "offload"), default="pcm")
+    android.add_argument("--seeks", type=int, default=160)
+    args = parser.parse_args()
+    args.out = args.out.resolve()
+    if args.platform == "android" and args.seeks < 1:
+        parser.error("--seeks must be positive")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="avp-integration-") as directory:
+            fixtures = Path(directory)
+            if args.platform == "host":
+                run_host(args, fixtures)
+            else:
+                run_android(args, fixtures)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+        parser.exit(1, f"FAIL: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -38,6 +38,18 @@ if (is_android) {
     native_deps = [ "../../sdk/android:libavp" ]
   }
 
+  android_test_apk("AvpPlaybackTest") {
+    apk_name = "AvpPlaybackTest"
+    android_manifest = "test/AndroidManifest.xml"
+    apk_under_test = ":AvpDemo"
+    use_default_launcher = false
+    min_sdk_version = 29
+    target_sdk_version = 34
+    sources =
+        [ "test/java/io/github/yoofa/avpdemo/playbacktest/PlaybackTest.java" ]
+    deps = [ "../../sdk/android:avp_java" ]
+  }
+
   ave_android_library("avpdemo_java") {
     sources = [
       "java/io/github/yoofa/avpdemo/FileBrowserActivity.java",
