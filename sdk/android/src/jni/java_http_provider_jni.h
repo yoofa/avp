@@ -10,6 +10,7 @@
 #include <jni.h>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 #include "base/net/http/http_provider.h"
 #include "third_party/jni_zero/java_refs.h"
@@ -22,7 +23,8 @@ using ave::base::net::HTTPProvider;
 
 class JavaHttpConnection : public HTTPConnection {
  public:
-  JavaHttpConnection(JNIEnv* env, jobject j_connection);
+  JavaHttpConnection(JNIEnv* env,
+                     const jni_zero::JavaRef<jobject>& j_connection);
   ~JavaHttpConnection() override = default;
 
   bool Connect(
@@ -36,17 +38,11 @@ class JavaHttpConnection : public HTTPConnection {
 
  private:
   jni_zero::ScopedJavaGlobalRef<jobject> j_connection_;
-  jmethodID connect_method_ = nullptr;
-  jmethodID disconnect_method_ = nullptr;
-  jmethodID read_at_method_ = nullptr;
-  jmethodID get_size_method_ = nullptr;
-  jmethodID get_mime_type_method_ = nullptr;
-  jmethodID get_uri_method_ = nullptr;
 };
 
 class JavaHttpProvider : public HTTPProvider {
  public:
-  JavaHttpProvider(JNIEnv* env, jobject j_provider);
+  JavaHttpProvider(JNIEnv* env, const jni_zero::JavaRef<jobject>& j_provider);
   ~JavaHttpProvider() override = default;
 
   std::shared_ptr<HTTPConnection> CreateConnection() override;
@@ -54,8 +50,6 @@ class JavaHttpProvider : public HTTPProvider {
 
  private:
   jni_zero::ScopedJavaGlobalRef<jobject> j_provider_;
-  jmethodID create_connection_method_ = nullptr;
-  jmethodID supports_scheme_method_ = nullptr;
 };
 
 }  // namespace jni

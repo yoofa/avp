@@ -6,9 +6,14 @@
 
 package io.github.yoofa.avp;
 
+import org.jni_zero.CalledByNativeUnchecked;
+import org.jni_zero.JniType;
+
 /** Java-side HTTP provider factory used by the native HTTP bridge. */
 public interface HttpProvider {
+    @CalledByNativeUnchecked
     HttpConnection createConnection();
 
-    boolean supportsScheme(String scheme);
+    @CalledByNativeUnchecked
+    boolean supportsScheme(@JniType("std::string") String scheme);
 }

@@ -33,6 +33,8 @@ if (is_android) {
   generate_jni("generated_avp_jni") {
     sources = [
       "api/io/github/yoofa/avp/AvpPlayer.java",
+      "api/io/github/yoofa/avp/HttpConnection.java",
+      "api/io/github/yoofa/avp/HttpProvider.java",
       "api/io/github/yoofa/avp/TrackInfo.java",
     ]
     namespace = "ave::jni"

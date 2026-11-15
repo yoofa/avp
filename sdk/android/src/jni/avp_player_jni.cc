@@ -13,8 +13,8 @@
 
 #include <android/native_window_jni.h>
 
-#include "base/android/jni/jvm.h"
 #include "base/android/jni/jni_string.h"
+#include "base/android/jni/jvm.h"
 #include "base/logging.h"
 #include "java_http_provider_jni.h"
 #include "jni_headers/avp/sdk/android/generated_avp_jni/AvpPlayer_jni.h"
@@ -50,37 +50,34 @@ int MediaTypeToTrackType(media::MediaType type) {
 
 // --- AvpPlayerJni implementation ---
 
-AvpPlayerJni::AvpPlayerJni(JNIEnv* env,
-                           jobject j_player,
-                           jobject j_audio_device,
-                           jobject j_http_provider,
-                           jboolean sync_enabled,
-                           jint audio_passthrough_policy,
-                           jboolean audio_only)
-    : j_player_(env,
-                jni_zero::JavaRef<jobject>::CreateLeaky(env, j_player)) {
+AvpPlayerJni::AvpPlayerJni(
+    JNIEnv* env,
+    const jni_zero::JavaRef<jobject>& j_player,
+    const jni_zero::JavaRef<jobject>& j_audio_device,
+    const jni_zero::JavaRef<jobject>& j_http_provider,
+    jboolean sync_enabled,
+    player::AudioPassthroughPolicy audio_passthrough_policy,
+    jboolean audio_only)
+    : j_player_(env, j_player) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::AvpPlayerJni created";
 
   // Create JavaAudioDevice from the Java AudioDevice object.
   player::Player::Builder builder;
-  if (j_audio_device) {
-    j_audio_device_ =
-        jni_zero::ScopedJavaGlobalRef<jobject>(
-            env, jni_zero::JavaRef<jobject>::CreateLeaky(env, j_audio_device));
+  if (j_audio_device.obj()) {
+    j_audio_device_.Reset(env, j_audio_device);
     java_audio_device_ =
         std::make_shared<media::android::JavaAudioDevice>(j_audio_device_);
     java_audio_device_->Init();
     builder.setAudioDevice(java_audio_device_);
     AVE_LOG(LS_VERBOSE) << "AvpPlayerJni: using JavaAudioDevice";
   }
-  if (j_http_provider) {
+  if (j_http_provider.obj()) {
     builder.setHttpProvider(
         std::make_shared<JavaHttpProvider>(env, j_http_provider));
     AVE_LOG(LS_VERBOSE) << "AvpPlayerJni: using JavaHttpProvider";
   }
   builder.setSyncEnabled(sync_enabled)
-      .setAudioPassthroughPolicy(
-          static_cast<player::AudioPassthroughPolicy>(audio_passthrough_policy))
+      .setAudioPassthroughPolicy(audio_passthrough_policy)
       .setAudioOnly(audio_only);
 
   player_ = builder.build();
@@ -201,10 +198,10 @@ void AvpPlayerJni::Stop(JNIEnv* env) {
   player_->Stop();
 }
 
-void AvpPlayerJni::SeekTo(JNIEnv* env, jint msec, jint mode) {
+void AvpPlayerJni::SeekTo(JNIEnv* env, jint msec, player::SeekMode mode) {
   if (!player_)
     return;
-  player_->SeekTo(msec, static_cast<player::SeekMode>(mode));
+  player_->SeekTo(msec, mode);
 }
 
 void AvpPlayerJni::Reset(JNIEnv* env) {
@@ -412,11 +409,11 @@ static jlong JNI_AvpPlayer_Init(
     const jni_zero::JavaRef<jobject>& j_audio_device,
     const jni_zero::JavaRef<jobject>& j_http_provider,
     jboolean sync_enabled,
-    jint audio_passthrough_policy,
+    player::AudioPassthroughPolicy audio_passthrough_policy,
     jboolean audio_only) {
-  auto* player = new AvpPlayerJni(env, j_caller.obj(), j_audio_device.obj(),
-                                  j_http_provider.obj(), sync_enabled,
-                                  audio_passthrough_policy, audio_only);
+  auto* player =
+      new AvpPlayerJni(env, j_caller, j_audio_device, j_http_provider,
+                       sync_enabled, audio_passthrough_policy, audio_only);
   return reinterpret_cast<jlong>(player);
 }
 

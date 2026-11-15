@@ -606,7 +606,7 @@ public class AvpPlayer {
                 AudioDevice audioDevice,
                 HttpProvider httpProvider,
                 boolean syncEnabled,
-                int audioPassthroughPolicy,
+                @JniType("ave::player::AudioPassthroughPolicy") int audioPassthroughPolicy,
                 boolean audioOnly);
 
         void setDataSource(long nativeAvpPlayerJni, @JniType("std::string") String path);
@@ -627,7 +627,7 @@ public class AvpPlayer {
 
         void stop(long nativeAvpPlayerJni);
 
-        void seekTo(long nativeAvpPlayerJni, int msec, int mode);
+        void seekTo(long nativeAvpPlayerJni, int msec, @JniType("ave::player::SeekMode") int mode);
 
         void reset(long nativeAvpPlayerJni);
 

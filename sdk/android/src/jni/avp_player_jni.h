@@ -29,11 +29,11 @@ class AvpPlayerJni : public player::Player::Listener,
                      public media::VideoRender {
  public:
   AvpPlayerJni(JNIEnv* env,
-               jobject j_player,
-               jobject j_audio_device,
-               jobject j_http_provider,
+               const jni_zero::JavaRef<jobject>& j_player,
+               const jni_zero::JavaRef<jobject>& j_audio_device,
+               const jni_zero::JavaRef<jobject>& j_http_provider,
                jboolean sync_enabled,
-               jint audio_passthrough_policy,
+               player::AudioPassthroughPolicy audio_passthrough_policy,
                jboolean audio_only);
   ~AvpPlayerJni() override;
 
@@ -47,7 +47,7 @@ class AvpPlayerJni : public player::Player::Listener,
   void Pause(JNIEnv* env);
   void Resume(JNIEnv* env);
   void Stop(JNIEnv* env);
-  void SeekTo(JNIEnv* env, jint msec, jint mode);
+  void SeekTo(JNIEnv* env, jint msec, player::SeekMode mode);
   void Reset(JNIEnv* env);
   void Release(JNIEnv* env);
 

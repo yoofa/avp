@@ -8,10 +8,14 @@
 
 #include <algorithm>
 #include <limits>
+#include <string>
 #include <vector>
 
+#include "base/android/jni/jni_string.h"
 #include "base/android/jni/jvm.h"
 #include "base/logging.h"
+#include "jni_headers/avp/sdk/android/generated_avp_jni/HttpConnection_jni.h"
+#include "jni_headers/avp/sdk/android/generated_avp_jni/HttpProvider_jni.h"
 
 namespace ave {
 namespace jni {
@@ -28,86 +32,18 @@ bool CheckAndClearJavaException(JNIEnv* env, const char* operation) {
   return true;
 }
 
-jclass GetStringClass(JNIEnv* env) {
-  static jclass string_class = nullptr;
-  if (!string_class) {
-    jclass local = env->FindClass("java/lang/String");
-    if (!local) {
-      CheckAndClearJavaException(env, "FindClass(java/lang/String)");
-      return nullptr;
-    }
-    string_class = static_cast<jclass>(env->NewGlobalRef(local));
-    env->DeleteLocalRef(local);
-  }
-  return string_class;
-}
-
-jobjectArray CreateStringArray(JNIEnv* env,
-                               const std::vector<std::string>& values) {
-  jclass string_class = GetStringClass(env);
-  if (!string_class) {
-    return nullptr;
-  }
-
-  jobjectArray array = env->NewObjectArray(static_cast<jsize>(values.size()),
-                                           string_class, nullptr);
-  if (!array || CheckAndClearJavaException(env, "NewObjectArray")) {
-    return nullptr;
-  }
-
-  for (size_t i = 0; i < values.size(); ++i) {
-    auto value = jni_zero::ScopedJavaLocalRef<jstring>::Adopt(
-        env, env->NewStringUTF(values[i].c_str()));
-    if (!value.obj() || CheckAndClearJavaException(env, "NewStringUTF")) {
-      return nullptr;
-    }
-    env->SetObjectArrayElement(array, static_cast<jsize>(i), value.obj());
-    if (CheckAndClearJavaException(env, "SetObjectArrayElement")) {
-      return nullptr;
-    }
-  }
-
-  return array;
-}
-
-status_t ConvertJavaString(JNIEnv* env, jstring j_value, std::string& value) {
-  value.clear();
-  if (!j_value) {
-    return OK;
-  }
-
-  const char* chars = env->GetStringUTFChars(j_value, nullptr);
-  if (!chars || CheckAndClearJavaException(env, "GetStringUTFChars")) {
-    return UNKNOWN_ERROR;
-  }
-  value.assign(chars);
-  env->ReleaseStringUTFChars(j_value, chars);
-  return OK;
-}
-
 }  // namespace
 
-JavaHttpConnection::JavaHttpConnection(JNIEnv* env, jobject j_connection)
-    : j_connection_(env,
-                    jni_zero::JavaRef<jobject>::CreateLeaky(env, j_connection)) {
-  jclass cls = env->GetObjectClass(j_connection);
-  connect_method_ = env->GetMethodID(
-      cls, "connect",
-      "(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)Z");
-  disconnect_method_ = env->GetMethodID(cls, "disconnect", "()V");
-  read_at_method_ = env->GetMethodID(cls, "readAt", "(JI)[B");
-  get_size_method_ = env->GetMethodID(cls, "getSize", "()J");
-  get_mime_type_method_ =
-      env->GetMethodID(cls, "getMimeType", "()Ljava/lang/String;");
-  get_uri_method_ = env->GetMethodID(cls, "getUri", "()Ljava/lang/String;");
-  env->DeleteLocalRef(cls);
-}
+JavaHttpConnection::JavaHttpConnection(
+    JNIEnv* env,
+    const jni_zero::JavaRef<jobject>& j_connection)
+    : j_connection_(env, j_connection) {}
 
 bool JavaHttpConnection::Connect(
     const char* uri,
     const std::unordered_map<std::string, std::string>& headers) {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_connection_.obj() || !connect_method_) {
+  if (!env || !j_connection_.obj()) {
     return false;
   }
 
@@ -120,19 +56,9 @@ bool JavaHttpConnection::Connect(
     header_values.push_back(value);
   }
 
-  auto j_uri = jni_zero::ScopedJavaLocalRef<jstring>::Adopt(
-      env, env->NewStringUTF(uri ? uri : ""));
-  auto j_keys = jni_zero::ScopedJavaLocalRef<jobjectArray>::Adopt(
-      env, CreateStringArray(env, header_keys));
-  auto j_values = jni_zero::ScopedJavaLocalRef<jobjectArray>::Adopt(
-      env, CreateStringArray(env, header_values));
-  if (!j_uri.obj() || CheckAndClearJavaException(env, "NewStringUTF(uri)")) {
-    return false;
-  }
-
-  const jboolean connected =
-      env->CallBooleanMethod(j_connection_.obj(), connect_method_, j_uri.obj(),
-                             j_keys.obj(), j_values.obj());
+  const jboolean connected = Java_HttpConnection_connect(
+      env, j_connection_, std::string(uri ? uri : ""), header_keys,
+      header_values);
   if (CheckAndClearJavaException(env, "HttpConnection.connect")) {
     return false;
   }
@@ -141,29 +67,26 @@ bool JavaHttpConnection::Connect(
 
 void JavaHttpConnection::Disconnect() {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_connection_.obj() || !disconnect_method_) {
+  if (!env || !j_connection_.obj()) {
     return;
   }
-  env->CallVoidMethod(j_connection_.obj(), disconnect_method_);
+  Java_HttpConnection_disconnect(env, j_connection_);
   CheckAndClearJavaException(env, "HttpConnection.disconnect");
 }
 
 ssize_t JavaHttpConnection::ReadAt(off64_t offset, void* data, size_t size) {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_connection_.obj() || !read_at_method_ || !data) {
+  if (!env || !j_connection_.obj() || !data) {
     return -1;
   }
 
   const size_t clamped_size = std::min<size_t>(
       size, static_cast<size_t>(std::numeric_limits<jint>::max()));
-  auto bytes = jni_zero::ScopedJavaLocalRef<jbyteArray>::Adopt(
-      env, static_cast<jbyteArray>(env->CallObjectMethod(
-               j_connection_.obj(), read_at_method_, static_cast<jlong>(offset),
-               static_cast<jint>(clamped_size))));
-  if (CheckAndClearJavaException(env, "HttpConnection.readAt")) {
-    return -1;
-  }
-  if (!bytes.obj()) {
+  auto bytes =
+      Java_HttpConnection_readAt(env, j_connection_, static_cast<jlong>(offset),
+                                 static_cast<jint>(clamped_size));
+  if (CheckAndClearJavaException(env, "HttpConnection.readAt") ||
+      !bytes.obj()) {
     return -1;
   }
 
@@ -179,10 +102,10 @@ ssize_t JavaHttpConnection::ReadAt(off64_t offset, void* data, size_t size) {
 
 off64_t JavaHttpConnection::GetSize() {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_connection_.obj() || !get_size_method_) {
+  if (!env || !j_connection_.obj()) {
     return -1;
   }
-  const jlong size = env->CallLongMethod(j_connection_.obj(), get_size_method_);
+  const jlong size = Java_HttpConnection_getSize(env, j_connection_);
   if (CheckAndClearJavaException(env, "HttpConnection.getSize")) {
     return -1;
   }
@@ -191,75 +114,56 @@ off64_t JavaHttpConnection::GetSize() {
 
 status_t JavaHttpConnection::GetMIMEType(std::string& mime_type) {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_connection_.obj() || !get_mime_type_method_) {
+  if (!env || !j_connection_.obj()) {
     return NO_INIT;
   }
-  auto j_mime = jni_zero::ScopedJavaLocalRef<jstring>::Adopt(
-      env, static_cast<jstring>(env->CallObjectMethod(j_connection_.obj(),
-                                                      get_mime_type_method_)));
+  mime_type = Java_HttpConnection_getMimeType(env, j_connection_);
   if (CheckAndClearJavaException(env, "HttpConnection.getMimeType")) {
+    mime_type.clear();
     return UNKNOWN_ERROR;
   }
-  return ConvertJavaString(env, j_mime.obj(), mime_type);
+  return OK;
 }
 
 status_t JavaHttpConnection::GetUri(std::string& uri) {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_connection_.obj() || !get_uri_method_) {
+  if (!env || !j_connection_.obj()) {
     return NO_INIT;
   }
-  auto j_uri = jni_zero::ScopedJavaLocalRef<jstring>::Adopt(
-      env, static_cast<jstring>(
-               env->CallObjectMethod(j_connection_.obj(), get_uri_method_)));
+  uri = Java_HttpConnection_getUri(env, j_connection_);
   if (CheckAndClearJavaException(env, "HttpConnection.getUri")) {
+    uri.clear();
     return UNKNOWN_ERROR;
   }
-  return ConvertJavaString(env, j_uri.obj(), uri);
+  return OK;
 }
 
-JavaHttpProvider::JavaHttpProvider(JNIEnv* env, jobject j_provider)
-    : j_provider_(env,
-                  jni_zero::JavaRef<jobject>::CreateLeaky(env, j_provider)) {
-  jclass cls = env->GetObjectClass(j_provider);
-  create_connection_method_ = env->GetMethodID(
-      cls, "createConnection", "()Lio/github/yoofa/avp/HttpConnection;");
-  supports_scheme_method_ =
-      env->GetMethodID(cls, "supportsScheme", "(Ljava/lang/String;)Z");
-  env->DeleteLocalRef(cls);
-}
+JavaHttpProvider::JavaHttpProvider(JNIEnv* env,
+                                   const jni_zero::JavaRef<jobject>& j_provider)
+    : j_provider_(env, j_provider) {}
 
 std::shared_ptr<HTTPConnection> JavaHttpProvider::CreateConnection() {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_provider_.obj() || !create_connection_method_) {
+  if (!env || !j_provider_.obj()) {
     return nullptr;
   }
 
-  auto j_connection = jni_zero::ScopedJavaLocalRef<jobject>::Adopt(
-      env, env->CallObjectMethod(j_provider_.obj(), create_connection_method_));
-  if (CheckAndClearJavaException(env, "HttpProvider.createConnection")) {
+  auto j_connection = Java_HttpProvider_createConnection(env, j_provider_);
+  if (CheckAndClearJavaException(env, "HttpProvider.createConnection") ||
+      !j_connection.obj()) {
     return nullptr;
   }
-  if (!j_connection.obj()) {
-    return nullptr;
-  }
-  return std::make_shared<JavaHttpConnection>(env, j_connection.obj());
+  return std::make_shared<JavaHttpConnection>(env, j_connection);
 }
 
 bool JavaHttpProvider::SupportsScheme(const std::string& scheme) {
   JNIEnv* env = AttachCurrentThreadIfNeeded();
-  if (!env || !j_provider_.obj() || !supports_scheme_method_) {
+  if (!env || !j_provider_.obj()) {
     return false;
   }
 
-  auto j_scheme = jni_zero::ScopedJavaLocalRef<jstring>::Adopt(
-      env, env->NewStringUTF(scheme.c_str()));
-  if (!j_scheme.obj() ||
-      CheckAndClearJavaException(env, "NewStringUTF(scheme)")) {
-    return false;
-  }
-
-  const jboolean supported = env->CallBooleanMethod(
-      j_provider_.obj(), supports_scheme_method_, j_scheme.obj());
+  const jboolean supported =
+      Java_HttpProvider_supportsScheme(env, j_provider_, scheme);
   if (CheckAndClearJavaException(env, "HttpProvider.supportsScheme")) {
     return false;
   }
