@@ -100,11 +100,11 @@ status_t PacketSourceTrack::Read(std::shared_ptr<media::MediaFrame>& frame,
 
     AVE_LOG_IF(LS_VERBOSE, en_debug_log_)
         << "Mpeg2Demuxer frame: type="
-        << static_cast<uint32_t>(frame->stream_type())
-        << " pts_us=" << frame->pts().us() << " dts_us=" << frame->dts().us()
-        << " size=" << frame->size();
+        << static_cast<uint32_t>(frame->meta()->stream_type())
+        << " pts_us=" << frame->meta()->pts().us()
+        << " dts_us=" << frame->meta()->dts().us() << " size=" << frame->size();
 
-    if (frame->stream_type() != media::MediaType::VIDEO) {
+    if (frame->meta()->stream_type() != media::MediaType::VIDEO) {
       return OK;
     }
     waiting_for_video_sync_ = false;

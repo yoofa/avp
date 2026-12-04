@@ -158,7 +158,7 @@ class AVPRenderTest : public ::testing::Test {
       media::MediaType type,
       int64_t pts_us) {
     auto frame = media::MediaFrame::Create(1024);
-    frame.SetStreamType(type);
+    frame.meta()->SetStreamType(type);
 
     if (type == media::MediaType::AUDIO) {
       auto* audio_info = frame.audio_info();

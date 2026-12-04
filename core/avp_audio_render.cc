@@ -182,7 +182,7 @@ void AVPAudioRender::Stop() {
     AVE_LOG_IF(LS_INFO, cached_frame_ &&
                             base::AveConfig::GetInstance().seek_logs_enabled())
         << "Audio stop: discarding partial frame pts_us="
-        << cached_frame_->pts().us_or(-1)
+        << cached_frame_->meta()->pts().us_or(-1)
         << " remaining_bytes=" << cached_frame_->size();
     cached_frame_.reset();
 
@@ -249,7 +249,7 @@ void AVPAudioRender::FlushAudioLocked() {
   AVE_LOG_IF(LS_INFO, cached_frame_ &&
                           base::AveConfig::GetInstance().seek_logs_enabled())
       << "[ave_seek] Audio flush: discarding partial frame pts_us="
-      << cached_frame_->pts().us_or(-1)
+      << cached_frame_->meta()->pts().us_or(-1)
       << " remaining_bytes=" << cached_frame_->size();
   cached_frame_.reset();
   ResetOutputPositionLocked();
@@ -283,7 +283,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
                       << ", has_audio_track=" << (audio_track_ != nullptr)
                       << ", has_cached=" << (cached_frame_ != nullptr);
 
-  if (!frame || frame->stream_type() != media::MediaType::AUDIO) {
+  if (!frame || frame->meta()->stream_type() != media::MediaType::AUDIO) {
     AVE_LOG(LS_WARNING) << "Invalid audio frame";
     return 0;
   }
@@ -296,7 +296,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
 
   // Initialize audio track from the first frame if not yet done
   if (!format_initialized_) {
-    current_audio_config_ = ConvertToAudioConfig(frame);
+    current_audio_config_ = ConvertToAudioConfig(audio_info);
     AVE_LOG(LS_INFO) << "RenderFrameInternal[AUDIO]: lazy init - sample_rate: "
                      << current_audio_config_.sample_rate << ", channels: "
                      << static_cast<int>(current_audio_config_.channel_layout);
@@ -326,7 +326,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
   if (HasAudioFormatChanged(frame)) {
     AVE_LOG(LS_INFO) << "Audio format changed, recreating audio track";
     DestroyAudioTrack();
-    current_audio_config_ = ConvertToAudioConfig(frame);
+    current_audio_config_ = ConvertToAudioConfig(audio_info);
     AVE_LOG(LS_INFO) << "New audio config - sample_rate: "
                      << current_audio_config_.sample_rate << ", channels: "
                      << static_cast<int>(current_audio_config_.channel_layout)
@@ -368,7 +368,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
   const size_t requested_size = frame_to_write ? frame_to_write->size() : 0;
   const bool is_compressed = (current_audio_config_.format & 0xFF000000u) != 0;
 
-  if (frame_to_write && frame_to_write->eos() && requested_size == 0) {
+  if (frame_to_write && frame_to_write->meta()->eos() && requested_size == 0) {
     AVE_LOG(LS_INFO)
         << "RenderFrameInternal[AUDIO]: EOS frame, skipping audio track write";
     if (is_compressed && passthrough_media_start_pts_valid_) {
@@ -727,8 +727,7 @@ bool AVPAudioRender::HasAudioFormatChanged(
 }
 
 media::audio_config_t AVPAudioRender::ConvertToAudioConfig(
-    const std::shared_ptr<media::MediaMeta>& frame) {
-  auto* audio_info = &(frame->sample_info()->audio());
+    const media::AudioSampleInfo* audio_info) {
   media::audio_config_t config = media::DefaultAudioConfig;
 
   if (audio_info) {
@@ -853,7 +852,8 @@ void AVPAudioRender::UpdateSyncAnchor(
     return;
   }
 
-  UpdatePcmSyncAnchorLocked(frame_pts_us, frame_end_pts_us, frame->eos());
+  UpdatePcmSyncAnchorLocked(frame_pts_us, frame_end_pts_us,
+                            frame->meta()->eos());
 }
 
 bool AVPAudioRender::ReadAudioTimestampLocked(

@@ -1207,11 +1207,11 @@ status_t Mp4Demuxer::ReadSample(size_t track_index,
   frame->setRange(0, info.size);
 
   // Set timestamps
-  frame->SetPts(base::Timestamp::Micros(info.pts_us));
-  frame->SetDts(base::Timestamp::Micros(info.dts_us));
-  frame->SetDuration(base::TimeDelta::Micros(info.duration_us));
-  frame->SetCodec(track.meta->codec());
-  frame->SetStreamType(track.media_type);
+  frame->meta()->SetPts(base::Timestamp::Micros(info.pts_us));
+  frame->meta()->SetDts(base::Timestamp::Micros(info.dts_us));
+  frame->meta()->SetDuration(base::TimeDelta::Micros(info.duration_us));
+  frame->meta()->SetCodec(track.meta->codec());
+  frame->meta()->SetStreamType(track.media_type);
 
   AVE_LOG_IF(LS_VERBOSE, en_debug_log_)
       << "Mp4Demuxer frame: track=" << track_index

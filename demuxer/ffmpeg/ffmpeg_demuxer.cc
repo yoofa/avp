@@ -32,36 +32,36 @@ void AppendTrackInfoToPacket(std::shared_ptr<MediaFrame>& packet,
                              std::shared_ptr<MediaMeta>& track_meta) {
   // Save PTS/DTS/duration before changing stream type (SetStreamType resets
   // info)
-  auto saved_pts = packet->pts();
-  auto saved_dts = packet->dts();
-  auto saved_duration = packet->duration();
+  auto saved_pts = packet->meta()->pts();
+  auto saved_dts = packet->meta()->dts();
+  auto saved_duration = packet->meta()->duration();
 
   // Set the correct stream type from the track metadata
-  packet->SetStreamType(track_meta->stream_type());
+  packet->meta()->SetStreamType(track_meta->stream_type());
 
   // Re-apply timestamps after stream type change
   if (!saved_pts.IsMinusInfinity()) {
-    packet->SetPts(saved_pts);
+    packet->meta()->SetPts(saved_pts);
   }
   if (!saved_dts.IsMinusInfinity()) {
-    packet->SetDts(saved_dts);
+    packet->meta()->SetDts(saved_dts);
   }
   if (!saved_duration.IsMinusInfinity()) {
-    packet->SetDuration(saved_duration);
+    packet->meta()->SetDuration(saved_duration);
   }
 
   switch (track_meta->stream_type()) {
     case media::MediaType::AUDIO: {
-      packet->SetChannelLayout(track_meta->channel_layout());
-      packet->SetSampleRate(track_meta->sample_rate());
-      packet->SetBitsPerSample(track_meta->bits_per_sample());
-      packet->SetSamplesPerChannel(track_meta->samples_per_channel());
-      packet->SetCodec(track_meta->codec());
+      packet->meta()->SetChannelLayout(track_meta->channel_layout());
+      packet->meta()->SetSampleRate(track_meta->sample_rate());
+      packet->meta()->SetBitsPerSample(track_meta->bits_per_sample());
+      packet->meta()->SetSamplesPerChannel(track_meta->samples_per_channel());
+      packet->meta()->SetCodec(track_meta->codec());
       break;
     }
     case media::MediaType::VIDEO: {
       // TODO: Set codec-specific information for video streams if needed
-      packet->SetWidth(track_meta->width());
+      packet->meta()->SetWidth(track_meta->width());
       break;
     }
 
@@ -523,8 +523,8 @@ status_t FFmpegDemuxer::ReadAvFrame(std::shared_ptr<MediaFrame>& packet,
   }
   AVE_LOG_IF(LS_VERBOSE, en_debug_log_)
       << "FFmpegDemuxer frame: track=" << index
-      << " pts_us=" << packet->pts().us() << " dts_us=" << packet->dts().us()
-      << " size=" << packet->size();
+      << " pts_us=" << packet->meta()->pts().us()
+      << " dts_us=" << packet->meta()->dts().us() << " size=" << packet->size();
   return ave::OK;
 }
 

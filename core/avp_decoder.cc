@@ -346,7 +346,8 @@ status_t AVPDecoder::FillCodecBuffer(
   size_t packet_size = packet->size();
 
   if (is_audio_ && packet &&
-      packet->mime() == media::MEDIA_MIMETYPE_AUDIO_AAC && packet_size >= 7) {
+      packet->meta()->mime() == media::MEDIA_MIMETYPE_AUDIO_AAC &&
+      packet_size >= 7) {
     media::ADTSHeader adts_header{};
     if (media::ParseADTSHeader(packet_data, packet_size, &adts_header) == OK) {
       const size_t adts_header_size = adts_header.protection_absent ? 7 : 9;
@@ -375,7 +376,7 @@ status_t AVPDecoder::FillCodecBuffer(
   auto meta = media::MediaMeta::CreatePtr(
       is_audio_ ? MediaType::AUDIO : MediaType::VIDEO,
       media::MediaMeta::FormatType::kSample);
-  auto pkt_pts = packet->pts();
+  auto pkt_pts = packet->meta()->pts();
   meta->SetPts(pkt_pts);
   AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().demuxer_logs_enabled())
       << "AVPDecoder input AU: type=" << static_cast<int32_t>(is_audio_)
@@ -533,15 +534,15 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
     frame = media::MediaFrame::CreateShared(0, MediaType::VIDEO);
     if (buffer->format() && buffer->format()->sample_info()) {
       const auto& vinfo = buffer->format()->sample_info()->video();
-      frame->SetWidth(vinfo.width);
-      frame->SetHeight(vinfo.height);
+      frame->meta()->SetWidth(vinfo.width);
+      frame->meta()->SetHeight(vinfo.height);
       if (!vinfo.pts.IsMinusInfinity()) {
-        frame->SetPts(vinfo.pts);
+        frame->meta()->SetPts(vinfo.pts);
       }
     }
     AVE_LOG(LS_VERBOSE)
         << "HandleAnOutputBuffer: surface mode video frame, pts="
-        << (frame ? frame->pts().us_or(-1) : -1);
+        << (frame ? frame->meta()->pts().us_or(-1) : -1);
   } else {
     // Buffer mode: copy the YUV pixel data from the codec buffer, then
     // immediately release the codec buffer so the OutputThread is unblocked.
@@ -549,12 +550,12 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
         buffer->data(), buffer->size(), MediaType::VIDEO);
     if (buffer->format() && buffer->format()->sample_info()) {
       const auto& vinfo = buffer->format()->sample_info()->video();
-      frame->SetWidth(vinfo.width);
-      frame->SetHeight(vinfo.height);
-      frame->SetStride(vinfo.stride > 0 ? vinfo.stride : vinfo.width);
-      frame->SetPixelFormat(vinfo.pixel_format);
+      frame->meta()->SetWidth(vinfo.width);
+      frame->meta()->SetHeight(vinfo.height);
+      frame->meta()->SetStride(vinfo.stride > 0 ? vinfo.stride : vinfo.width);
+      frame->meta()->SetPixelFormat(vinfo.pixel_format);
       if (!vinfo.pts.IsMinusInfinity()) {
-        frame->SetPts(vinfo.pts);
+        frame->meta()->SetPts(vinfo.pts);
       }
     }
     // Delay release of the codec buffer to throttle the decoder.
@@ -562,14 +563,14 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
     // dropped.
     already_released = false;
     AVE_LOG(LS_VERBOSE) << "HandleAnOutputBuffer: buffer mode video frame, pts="
-                        << (frame ? frame->pts().us_or(-1) : -1)
+                        << (frame ? frame->meta()->pts().us_or(-1) : -1)
                         << ", size=" << (frame ? frame->size() : 0);
   }
 
   if (frame && buffer->format() && buffer->format()->eos()) {
     AVE_LOG(LS_INFO) << "HandleAnOutputBuffer: setting EOS flag on frame, pts="
-                     << frame->pts().us_or(-1);
-    frame->SetEos(true);
+                     << frame->meta()->pts().us_or(-1);
+    frame->meta()->SetEos(true);
   }
 
   if (avp_render_) {
@@ -578,7 +579,7 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
                         << ", surface_mode=" << is_surface_mode
                         << ", already_released=" << already_released;
     auto decoder = decoder_;
-    bool is_eos = frame ? frame->eos() : false;
+    bool is_eos = frame ? frame->meta()->eos() : false;
     auto notify = notify_->dup();
     auto is_audio = is_audio_;
     avp_render_->RenderFrame(frame, [decoder, index, is_surface_mode,
@@ -604,8 +605,8 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
       return submitted;
     });
     AVE_LOG(LS_VERBOSE) << "HandleAnOutputBuffer: queuing frame to render, "
-                        << "surface_mode=" << is_surface_mode
-                        << ", pts=" << (frame ? frame->pts().us_or(-1) : -1);
+                        << "surface_mode=" << is_surface_mode << ", pts="
+                        << (frame ? frame->meta()->pts().us_or(-1) : -1);
   } else {
     if (!already_released) {
       decoder_->ReleaseOutputBuffer(index, false);

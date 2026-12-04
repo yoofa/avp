@@ -852,10 +852,10 @@ void RTSPSource::QueueVideo(Track& track,
   auto frame = media::MediaFrame::CreateShared(track.frame_data.size(),
                                                media::MediaType::VIDEO);
   std::memcpy(frame->data(), track.frame_data.data(), track.frame_data.size());
-  frame->SetPts(base::Timestamp::Micros(pts_us));
-  frame->SetDts(base::Timestamp::Micros(pts_us));
-  frame->SetPictureType(key_frame ? media::PictureType::I
-                                  : media::PictureType::P);
+  frame->meta()->SetPts(base::Timestamp::Micros(pts_us));
+  frame->meta()->SetDts(base::Timestamp::Micros(pts_us));
+  frame->meta()->SetPictureType(key_frame ? media::PictureType::I
+                                          : media::PictureType::P);
   track.packet_source->QueueAccessunit(std::move(frame));
   track.last_pts_us = pts_us;
   track.frame_data.clear();
@@ -897,8 +897,8 @@ void RTSPSource::QueueAac(Track& track,
     auto frame =
         media::MediaFrame::CreateShared(au_size, media::MediaType::AUDIO);
     std::memcpy(frame->data(), payload.data() + data_offset, au_size);
-    frame->SetPts(base::Timestamp::Micros(pts_us));
-    frame->SetDts(base::Timestamp::Micros(pts_us));
+    frame->meta()->SetPts(base::Timestamp::Micros(pts_us));
+    frame->meta()->SetDts(base::Timestamp::Micros(pts_us));
     track.packet_source->QueueAccessunit(std::move(frame));
     track.last_pts_us = pts_us;
     data_offset += au_size;

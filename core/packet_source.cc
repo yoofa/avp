@@ -67,8 +67,8 @@ int64_t PacketSource::GetBufferedDurationUs() const {
   if (packets_.size() < 2U || !packets_.front() || !packets_.back()) {
     return 0;
   }
-  const auto first_pts = packets_.front()->pts();
-  const auto last_pts = packets_.back()->pts();
+  const auto first_pts = packets_.front()->meta()->pts();
+  const auto last_pts = packets_.back()->meta()->pts();
   if (!first_pts.IsFinite() || !last_pts.IsFinite() || last_pts < first_pts) {
     return 0;
   }

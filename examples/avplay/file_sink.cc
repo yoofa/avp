@@ -77,8 +77,8 @@ void YuvFileVideoRender::OnFrame(
     return;
   }
 
-  int32_t w = frame->width();
-  int32_t h = frame->height();
+  int32_t w = frame->meta()->width();
+  int32_t h = frame->meta()->height();
   int64_t pts_us = 0;
 
   auto* vinfo = frame->video_info();

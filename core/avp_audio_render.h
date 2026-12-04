@@ -136,11 +136,11 @@ class AVPAudioRender : public AVPRender {
 
   /**
    * @brief Converts MediaFrame audio info to audio_config_t.
-   * @param frame The audio frame.
+   * @param audio_info The frame's audio sample metadata.
    * @return The audio configuration.
    */
   static media::audio_config_t ConvertToAudioConfig(
-      const std::shared_ptr<media::MediaMeta>& frame);
+      const media::AudioSampleInfo* audio_info);
 
   /**
    * @brief Writes audio data to the audio track.

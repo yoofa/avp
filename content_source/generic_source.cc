@@ -244,7 +244,7 @@ status_t GenericSource::DequeueAccessUnit(
   }
 
   int64_t time_us = 0;
-  if (access_unit->stream_type() == MediaType::VIDEO) {
+  if (access_unit->meta()->stream_type() == MediaType::VIDEO) {
     auto pts = access_unit->video_info()->pts;
     if (pts.IsFinite()) {
       time_us = pts.us();
@@ -759,8 +759,8 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
     }
 
     for (const auto& packet : media_packets) {
-      if (num_buffer == 0 && first_pts_us && packet->pts().IsFinite()) {
-        *first_pts_us = packet->pts().us();
+      if (num_buffer == 0 && first_pts_us && packet->meta()->pts().IsFinite()) {
+        *first_pts_us = packet->meta()->pts().us();
         AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
             << media::get_media_type_log_tag(track_type)
             << " [ave_seek] GenericSource first packet:"

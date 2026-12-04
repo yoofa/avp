@@ -65,11 +65,13 @@ void AVPRender::RenderFrame(std::shared_ptr<media::MediaFrame> frame,
     return;
   }
 
-  const char* stream_tag = media::get_media_type_log_tag(frame->stream_type());
+  const char* stream_tag =
+      media::get_media_type_log_tag(frame->meta()->stream_type());
 
   // Check queue size to prevent memory overflow (do not drop EOS frames)
-  while (running_ && frame_queue_.size() >= kMaxQueueSize && !frame->eos()) {
-    if (frame->stream_type() == media::MediaType::AUDIO) {
+  while (running_ && frame_queue_.size() >= kMaxQueueSize &&
+         !frame->meta()->eos()) {
+    if (frame->meta()->stream_type() == media::MediaType::AUDIO) {
       AVE_LOG(LS_VERBOSE) << stream_tag
                           << " Frame queue full, waiting for space";
       queue_cond_.wait(lock);
@@ -236,7 +238,7 @@ void AVPRender::ScheduleNextFrame(uint32_t delay_us) {
 
   update_generation_++;
   AVE_LOG(LS_VERBOSE) << media::get_media_type_log_tag(
-                             frame_queue_.front().frame->stream_type())
+                             frame_queue_.front().frame->meta()->stream_type())
                       << " ScheduleNextFrame: delay=" << delay_us
                       << "us, generation=" << update_generation_
                       << ", queue_size=" << frame_queue_.size();
@@ -286,10 +288,11 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
 
   auto& entry = frame_queue_.front();
   auto& frame = entry.frame;
-  const char* stream_tag = media::get_media_type_log_tag(frame->stream_type());
+  const char* stream_tag =
+      media::get_media_type_log_tag(frame->meta()->stream_type());
   bool consumed = true;
 
-  if (frame->stream_type() == media::MediaType::AUDIO) {
+  if (frame->meta()->stream_type() == media::MediaType::AUDIO) {
     // For audio, render immediately and schedule next based on returned delay
 
     next_render_delay_us = RenderFrameInternal(frame, consumed);
@@ -305,17 +308,17 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
         clock_us == kUnanchoredClock &&
         avsync_controller_->GetClockType() ==
             IAVSyncController::ClockType::kAudio &&
-        !(frame->eos() && frame->size() == 0)) {
+        !(frame->meta()->eos() && frame->size() == 0)) {
       ScheduleNextFrame(kWaitForAudioClockUs);
       return;
     }
-    const int64_t frame_pts_us = frame->pts().us_or(-1);
+    const int64_t frame_pts_us = frame->meta()->pts().us_or(-1);
     const int64_t master_clock_us =
         clock_us == kUnanchoredClock ? -1 : clock_us;
-    const int64_t late_us =
-        sync_enabled_ && clock_us != kUnanchoredClock && frame->pts().IsFinite()
-            ? clock_us - frame_pts_us
-            : 0;
+    const int64_t late_us = sync_enabled_ && clock_us != kUnanchoredClock &&
+                                    frame->meta()->pts().IsFinite()
+                                ? clock_us - frame_pts_us
+                                : 0;
     AVE_LOG_IF(LS_VERBOSE,
                base::AveConfig::GetInstance().render_sync_logs_enabled())
         << stream_tag << " OnRenderTask: frame pts=" << frame_pts_us
@@ -389,17 +392,19 @@ void AVPRender::ConsumeFrame(bool establish_video_clock) {
   const auto& frame = entry.frame;
   const bool rendered = ReleaseFrame(entry, true);
   const bool rendered_sample =
-      rendered && !(frame->eos() && frame->size() == 0);
+      rendered && !(frame->meta()->eos() && frame->size() == 0);
   if (establish_video_clock && rendered_sample &&
-      frame->stream_type() == media::MediaType::VIDEO &&
-      frame->pts().IsFinite()) {
-    avsync_controller_->OnVideoFrameRendered(frame->pts().us(), preview_);
+      frame->meta()->stream_type() == media::MediaType::VIDEO &&
+      frame->meta()->pts().IsFinite()) {
+    avsync_controller_->OnVideoFrameRendered(frame->meta()->pts().us(),
+                                             preview_);
   }
   if (rendered_sample && pending_seek_log_id_ != 0) {
-    AVE_LOG(LS_INFO) << media::get_media_type_log_tag(frame->stream_type())
+    AVE_LOG(LS_INFO) << media::get_media_type_log_tag(
+                            frame->meta()->stream_type())
                      << " [ave_seek] Seek first frame rendered: id="
                      << pending_seek_log_id_
-                     << " pts_us=" << frame->pts().us_or(-1)
+                     << " pts_us=" << frame->meta()->pts().us_or(-1)
                      << " clock_us=" << avsync_controller_->GetMasterClock(-1);
     pending_seek_log_id_ = 0;
   }

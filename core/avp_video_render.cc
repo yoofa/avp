@@ -64,7 +64,7 @@ void AVPVideoRender::Flush() {
 uint64_t AVPVideoRender::RenderFrameInternal(
     std::shared_ptr<media::MediaFrame>& frame,
     bool& consumed) {
-  if (!frame || frame->stream_type() != media::MediaType::VIDEO) {
+  if (!frame || frame->meta()->stream_type() != media::MediaType::VIDEO) {
     AVE_LOG(LS_WARNING) << "Invalid video frame";
     return 0;
   }
@@ -88,7 +88,7 @@ uint64_t AVPVideoRender::RenderFrameInternal(
     }
   }
 
-  if (frame->eos() && frame->size() == 0) {
+  if (frame->meta()->eos() && frame->size() == 0) {
     AVE_LOG(LS_INFO)
         << "RenderFrameInternal: video EOS frame, skipping video sink write";
     consumed = true;
@@ -97,7 +97,7 @@ uint64_t AVPVideoRender::RenderFrameInternal(
 
   // Pass frame to video render sink
   AVE_LOG(LS_VERBOSE) << "RenderFrameInternal: rendering video frame, pts="
-                      << frame->pts().us_or(-1)
+                      << frame->meta()->pts().us_or(-1)
                       << ", total=" << total_frames_rendered_;
   video_render_->OnFrame(frame);
   total_frames_rendered_++;

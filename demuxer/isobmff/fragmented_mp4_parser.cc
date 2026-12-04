@@ -439,9 +439,9 @@ status_t ParseTrun(const std::vector<uint8_t>& bytes,
                 dts < static_cast<uint64_t>(-composition_offset)
             ? 0
             : static_cast<int64_t>(dts) + composition_offset;
-    frame->SetDts(
+    frame->meta()->SetDts(
         base::Timestamp::Micros(ToMicroseconds(dts, track.timescale)));
-    frame->SetPts(base::Timestamp::Micros(
+    frame->meta()->SetPts(base::Timestamp::Micros(
         ToMicroseconds(static_cast<uint64_t>(std::max<int64_t>(0, pts_ticks)),
                        track.timescale)));
     samples->push_back(std::move(frame));
@@ -563,14 +563,15 @@ status_t FragmentedMp4Parser::ParseMediaSegment(
         // tfdt values are decode-timeline values and normally continue across
         // HLS media segments. HttpLiveSource supplies the playlist timeline, so
         // make each fragment local before it applies its segment start offset.
-        const int64_t first_dts_us = (*samples)[first_sample_index]->dts().us();
+        const int64_t first_dts_us =
+            (*samples)[first_sample_index]->meta()->dts().us();
         for (size_t index = first_sample_index; index < samples->size();
              ++index) {
           auto& sample = (*samples)[index];
-          sample->SetDts(
-              base::Timestamp::Micros(sample->dts().us() - first_dts_us));
-          sample->SetPts(
-              base::Timestamp::Micros(sample->pts().us() - first_dts_us));
+          sample->meta()->SetDts(base::Timestamp::Micros(
+              sample->meta()->dts().us() - first_dts_us));
+          sample->meta()->SetPts(base::Timestamp::Micros(
+              sample->meta()->pts().us() - first_dts_us));
         }
         return static_cast<status_t>(OK);
       });

@@ -1101,7 +1101,7 @@ void HttpLiveSource::NormalizeTsFrameTimestampLocked(
     return;
   }
 
-  const int64_t input_timestamp_us = frame->pts().us_or(-1);
+  const int64_t input_timestamp_us = frame->meta()->pts().us_or(-1);
   int64_t timestamp_us = input_timestamp_us;
   // Android's MediaCodec uses zero for an absent timestamp. Some TS PES
   // packets contain no PTS, and the parser consequently leaves an access
@@ -1131,9 +1131,9 @@ void HttpLiveSource::NormalizeTsFrameTimestampLocked(
     timestamp_us = segment_start_time_us;
   }
 
-  frame->SetPts(base::Timestamp::Micros(timestamp_us));
-  if (!frame->dts().IsFinite()) {
-    frame->SetDts(base::Timestamp::Micros(timestamp_us));
+  frame->meta()->SetPts(base::Timestamp::Micros(timestamp_us));
+  if (!frame->meta()->dts().IsFinite()) {
+    frame->meta()->SetDts(base::Timestamp::Micros(timestamp_us));
   }
 
   int64_t frame_duration_us = kDefaultVideoFrameDurationUs;
@@ -1171,7 +1171,7 @@ status_t HttpLiveSource::QueueFragmentedMp4SamplesLocked(
     if (!sample) {
       continue;
     }
-    TrackState* track = FindTrackLocked(sample->stream_type());
+    TrackState* track = FindTrackLocked(sample->meta()->stream_type());
     if (!track || !track->packet_source) {
       return media::ERROR_MALFORMED;
     }
@@ -1313,28 +1313,28 @@ void HttpLiveSource::OffsetFrameTimestamp(
   if (!frame) {
     return;
   }
-  if (frame->stream_type() == MediaType::AUDIO) {
+  if (frame->meta()->stream_type() == MediaType::AUDIO) {
     auto* info = frame->audio_info();
     if (info) {
       if (info->pts.IsFinite()) {
         info->pts = base::Timestamp::Micros(info->pts.us() + offset_us);
-        frame->SetPts(info->pts);
+        frame->meta()->SetPts(info->pts);
       }
       if (info->dts.IsFinite()) {
         info->dts = base::Timestamp::Micros(info->dts.us() + offset_us);
-        frame->SetDts(info->dts);
+        frame->meta()->SetDts(info->dts);
       }
     }
-  } else if (frame->stream_type() == MediaType::VIDEO) {
+  } else if (frame->meta()->stream_type() == MediaType::VIDEO) {
     auto* info = frame->video_info();
     if (info) {
       if (info->pts.IsFinite()) {
         info->pts = base::Timestamp::Micros(info->pts.us() + offset_us);
-        frame->SetPts(info->pts);
+        frame->meta()->SetPts(info->pts);
       }
       if (info->dts.IsFinite()) {
         info->dts = base::Timestamp::Micros(info->dts.us() + offset_us);
-        frame->SetDts(info->dts);
+        frame->meta()->SetDts(info->dts);
       }
     }
   }

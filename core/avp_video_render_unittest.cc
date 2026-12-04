@@ -119,7 +119,7 @@ class AVPVideoRenderTest : public ::testing::Test {
   CreateTestVideoFrame(int64_t pts_us, int width = 1920, int height = 1080) {
     auto frame = std::make_shared<media::MediaFrame>(
         media::MediaFrame::Create(1024));  // Create with some data size
-    frame->SetStreamType(media::MediaType::VIDEO);
+    frame->meta()->SetStreamType(media::MediaType::VIDEO);
 
     auto* video_info = frame->video_info();
     if (video_info) {
@@ -138,7 +138,7 @@ class AVPVideoRenderTest : public ::testing::Test {
       int64_t /*pts_us*/) {
     auto frame =
         std::make_shared<media::MediaFrame>(media::MediaFrame::Create(1024));
-    frame->SetStreamType(media::MediaType::AUDIO);
+    frame->meta()->SetStreamType(media::MediaType::AUDIO);
     return frame;
   }
 

@@ -379,7 +379,7 @@ status_t AVPPassthroughDecoder::FetchInputData(
       if (err == media::ERROR_END_OF_STREAM) {
         reached_eos_ = true;
         auto eos = MediaFrame::CreateShared(0, MediaType::AUDIO);
-        eos->SetEos(true);
+        eos->meta()->SetEos(true);
         auto done = notify_->dup();
         done->setInt32(kWhat, 'eos ');
         done->setInt32("is_audio", 1);

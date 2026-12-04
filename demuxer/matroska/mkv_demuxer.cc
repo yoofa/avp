@@ -728,8 +728,9 @@ status_t MkvDemuxer::ReadFrame(size_t track_index,
   track.packet_queue.pop_front();
   AVE_LOG_IF(LS_VERBOSE, en_debug_log_)
       << "MkvDemuxer frame: track=" << track_index
-      << " pts_us=" << frame->pts().us() << " dts_us=" << frame->dts().us()
-      << " size=" << frame->size() << " queued=" << track.packet_queue.size();
+      << " pts_us=" << frame->meta()->pts().us()
+      << " dts_us=" << frame->meta()->dts().us() << " size=" << frame->size()
+      << " queued=" << track.packet_queue.size();
   return OK;
 }
 
@@ -853,11 +854,12 @@ void MkvDemuxer::EnqueueFramesFromBlock(KaxInternalBlock& block,
     frame->setRange(0, size);
 
     uint64_t frame_pts_ns = block_timestamp_ns + i * frame_duration_ns;
-    frame->SetPts(base::Timestamp::Micros(frame_pts_ns / 1000));
-    frame->SetDts(base::Timestamp::Micros(frame_pts_ns / 1000));
-    frame->SetDuration(base::TimeDelta::Micros(frame_duration_ns / 1000));
-    frame->SetCodec(track->meta->codec());
-    frame->SetStreamType(track->type);
+    frame->meta()->SetPts(base::Timestamp::Micros(frame_pts_ns / 1000));
+    frame->meta()->SetDts(base::Timestamp::Micros(frame_pts_ns / 1000));
+    frame->meta()->SetDuration(
+        base::TimeDelta::Micros(frame_duration_ns / 1000));
+    frame->meta()->SetCodec(track->meta->codec());
+    frame->meta()->SetStreamType(track->type);
 
     track->packet_queue.push_back(std::move(frame));
   }

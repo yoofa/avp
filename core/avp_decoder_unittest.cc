@@ -52,7 +52,7 @@ class MockContentSource : public ContentSource {
     }
     access_unit = packets_.front();
     packets_.pop();
-    if (access_unit && access_unit->eos()) {
+    if (access_unit && access_unit->meta()->eos()) {
       return media::ERROR_END_OF_STREAM;
     }
     return OK;
@@ -165,7 +165,7 @@ class AVPDecoderTest : public ::testing::Test {
     if (data && size > 0) {
       memcpy(packet->data(), data, size);
     }
-    packet->SetPts(base::Timestamp::Micros(pts));
+    packet->meta()->SetPts(base::Timestamp::Micros(pts));
     packet->setRange(0, size);
     return packet;
   }
@@ -238,7 +238,7 @@ TEST_F(AVPDecoderTest, HandleEndOfStream) {
 
   // Add EOS packet
   auto eos_packet = CreatePacket(nullptr, 0, 0);
-  eos_packet->SetEos(true);
+  eos_packet->meta()->SetEos(true);
   content_source_->AddPacket(eos_packet);
 
   // Let the decoder process

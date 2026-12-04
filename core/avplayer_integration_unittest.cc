@@ -14,8 +14,8 @@ namespace {
 class VideoCounter : public media::VideoRender {
  public:
   void OnFrame(const std::shared_ptr<media::MediaFrame>& frame) override {
-    last_pts_us = frame->pts().us_or(-1);
-    last_width = frame->width();
+    last_pts_us = frame->meta()->pts().us_or(-1);
+    last_width = frame->meta()->width();
     ++frames;
   }
   std::atomic<int64_t> last_pts_us{-1};
