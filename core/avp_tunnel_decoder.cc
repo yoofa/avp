@@ -51,18 +51,18 @@ void AVPTunnelDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
     return;
   }
 
-  decoder_ = codec_factory_->CreateCodecByType(codec_id, false);
-  if (decoder_ == nullptr) {
-    AVE_LOG(LS_ERROR) << "tunnel decoder create failed, mime:" << mime;
-    ReportError(ave::media::ERROR_UNSUPPORTED);
-    return;
-  }
-
   auto config = std::make_shared<ave::media::CodecConfig>();
   config->format = format;
   config->info.mime = mime;
   config->info.media_type = MediaType::VIDEO;
   config->video_render = video_render_;
+
+  decoder_ = codec_factory_->CreateCodec(*config);
+  if (decoder_ == nullptr) {
+    AVE_LOG(LS_ERROR) << "tunnel decoder create failed, mime:" << mime;
+    ReportError(ave::media::ERROR_UNSUPPORTED);
+    return;
+  }
 
   status_t err = decoder_->Configure(config);
   if (err != ave::OK) {

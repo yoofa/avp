@@ -7,6 +7,8 @@
 
 #include "mkv_demuxer.h"
 
+#include <span>
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -24,37 +26,23 @@
 
 namespace {
 
-bool DetectDolbyVision(const uint8_t* data,
-                       size_t size,
-                       int32_t& profile,
-                       int32_t& level) {
-  if (size < 8) {
-    return false;
-  }
-  for (size_t i = 0; i <= size - 8; ++i) {
-    if (data[i] == 'd' && data[i + 1] == 'v' &&
-        (data[i + 2] == 'c' || data[i + 2] == 'C') && data[i + 3] == 'C') {
-      if (i >= 4) {
-        uint32_t box_size = (static_cast<uint32_t>(data[i - 4]) << 24) |
-                            (static_cast<uint32_t>(data[i - 3]) << 16) |
-                            (static_cast<uint32_t>(data[i - 2]) << 8) |
-                            data[i - 1];
-        if (box_size >= 8 && i - 4 + box_size <= size) {
-          const uint8_t* dvcc_data = &data[i + 4];
-          profile = (dvcc_data[2] >> 1) & 0x7f;
-          level = ((dvcc_data[2] & 0x01) << 5) | ((dvcc_data[3] >> 3) & 0x1f);
-          return true;
-        }
-      }
-      if (i + 4 + 4 <= size) {
-        const uint8_t* dvcc_data = &data[i + 4];
-        profile = (dvcc_data[2] >> 1) & 0x7f;
-        level = ((dvcc_data[2] & 0x01) << 5) | ((dvcc_data[3] >> 3) & 0x1f);
-        return true;
-      }
+std::span<const uint8_t> FindDolbyVisionConfig(const uint8_t* data,
+                                               size_t size) {
+  // A Dolby Vision configuration box follows the base-layer private data.
+  for (size_t i = 4; i + 9 <= size; ++i) {
+    if (data[i] != 'd' || data[i + 1] != 'v' ||
+        (data[i + 2] != 'c' && data[i + 2] != 'v') || data[i + 3] != 'C') {
+      continue;
+    }
+    const uint32_t box_size = (static_cast<uint32_t>(data[i - 4]) << 24) |
+                              (static_cast<uint32_t>(data[i - 3]) << 16) |
+                              (static_cast<uint32_t>(data[i - 2]) << 8) |
+                              data[i - 1];
+    if (box_size >= 13 && box_size <= size - (i - 4)) {
+      return {data + i + 4, box_size - 8};
     }
   }
-  return false;
+  return {};
 }
 
 }  // namespace
@@ -365,28 +353,48 @@ status_t MkvDemuxer::Init() {
             // Codec private data
             auto* private_el = static_cast<KaxCodecPrivate*>(
                 entry->FindFirstElt(EBML_INFO(KaxCodecPrivate)));
-            int32_t dv_profile = 0;
-            int32_t dv_level = 0;
-            bool is_dolby_vision = false;
+            std::span<const uint8_t> dv;
             if (private_el && private_el->GetSize() > 0) {
-              meta->SetPrivateData(private_el->GetSize(),
-                                   private_el->GetBuffer());
+              const auto* data =
+                  static_cast<const uint8_t*>(private_el->GetBuffer());
+              size_t size = private_el->GetSize();
               if (media_type == MediaType::VIDEO) {
-                is_dolby_vision = DetectDolbyVision(
-                    static_cast<const uint8_t*>(private_el->GetBuffer()),
-                    private_el->GetSize(), dv_profile, dv_level);
+                dv = FindDolbyVisionConfig(data, size);
+                if (!dv.empty()) {
+                  size = dv.data() - data - 8;
+                }
+              }
+              if (size > 0) {
+                meta->SetPrivateData(size, data);
               }
             }
-
-            if (is_dolby_vision) {
+            if (media_type == MediaType::VIDEO) {
+              // Matroska stores a Dolby Vision configuration record in the
+              // extra data for a dvcC or dvvC BlockAdditionMapping.
+              for (auto* element : entry->GetElementList()) {
+                if (EbmlId(*element) != EBML_ID(KaxBlockAdditionMapping)) {
+                  continue;
+                }
+                auto* mapping = static_cast<KaxBlockAdditionMapping*>(element);
+                auto* type = static_cast<KaxBlockAddIDType*>(
+                    mapping->FindFirstElt(EBML_INFO(KaxBlockAddIDType)));
+                auto* extra = static_cast<KaxBlockAddIDExtraData*>(
+                    mapping->FindFirstElt(EBML_INFO(KaxBlockAddIDExtraData)));
+                if (type &&
+                    (type->GetValue() == 0x64766343 ||
+                     type->GetValue() == 0x64767643) &&
+                    extra && extra->GetSize() >= 5) {
+                  dv = {extra->GetBuffer(), 5};
+                  break;
+                }
+              }
+            }
+            if (!dv.empty()) {
               mime = media::MEDIA_MIMETYPE_VIDEO_DOLBY_VISION;
-              meta->SetMime(mime.c_str());
-              meta->SetCodecProfile(dv_profile);
-              meta->SetCodecLevel(dv_level);
-              AVE_LOG(LS_INFO)
-                  << "MkvDemuxer::Init: Detected Dolby Vision profile="
-                  << dv_profile << ", level=" << dv_level;
-            } else if (!mime.empty()) {
+              meta->SetCodecProfile(dv[2] >> 1);
+              meta->SetCodecLevel(((dv[2] & 1) << 5) | (dv[3] >> 3));
+            }
+            if (!mime.empty()) {
               meta->SetMime(mime.c_str());
             }
 

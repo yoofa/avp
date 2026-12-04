@@ -839,7 +839,7 @@ status_t Mp4Demuxer::ParseVideoSampleEntry(off64_t offset,
   while (child_offset < child_end) {
     BoxHeader child{};
     status_t err = ReadBoxHeader(data_source_.get(), child_offset, &child);
-    if (err != OK) {
+    if (err != OK || child.size > child_end - child_offset) {
       break;
     }
 
@@ -863,42 +863,65 @@ status_t Mp4Demuxer::ParseVideoSampleEntry(off64_t offset,
                                  hvcc_size) == hvcc_size) {
           track->meta->SetPrivateData(static_cast<uint32_t>(hvcc_size),
                                       hvcc_data.data());
+          if (hvcc_data.size() >= 13 && hvcc_data[0] == 1 &&
+              track->meta->mime() != media::MEDIA_MIMETYPE_VIDEO_DOLBY_VISION) {
+            track->meta->SetCodecProfile(hvcc_data[1] & 0x1f);
+            track->meta->SetCodecLevel(hvcc_data[12]);
+          }
           AVE_LOG(LS_VERBOSE) << "hvcC: " << hvcc_size << " bytes";
         }
       }
-    } else if (child.type == FOURCC_dvcC) {
-      // Dolby Vision Configuration Box — present in dvhe/dvh1/dvav/dva1.
-      // It contains profile/level/compatibility info. We store it as private
-      // data only if no hvcC/avcC has been seen yet (hvcC takes priority for
-      // actual decoder initialization on most Android implementations).
-      off64_t dvcc_size = child.data_size();
-      if (dvcc_size > 0 && dvcc_size < 1024) {
-        std::vector<uint8_t> dvcc_data(dvcc_size);
-        if (data_source_->ReadAt(child.data_offset(), dvcc_data.data(),
-                                 dvcc_size) == dvcc_size) {
-          // Only use dvcC if we haven't already stored hvcC/avcC
-          if (track->meta->private_data() == nullptr) {
-            track->meta->SetPrivateData(static_cast<uint32_t>(dvcc_size),
-                                        dvcc_data.data());
-          }
-          // Log profile/level from dvcC (bytes 0-1 after version+flags)
-          if (dvcc_size >= 5) {
-            uint8_t dv_version_major = dvcc_data[0];
-            uint8_t dv_version_minor = dvcc_data[1] >> 4;
-            uint8_t dv_profile = (dvcc_data[2] >> 1) & 0x7f;
-            uint8_t dv_level =
-                ((dvcc_data[2] & 0x01) << 5) | ((dvcc_data[3] >> 3) & 0x1f);
-            track->meta->SetCodecProfile(dv_profile);
-            track->meta->SetCodecLevel(dv_level);
-            AVE_LOG(LS_VERBOSE)
-                << "dvcC: version=" << static_cast<int>(dv_version_major) << "."
-                << static_cast<int>(dv_version_minor)
-                << " profile=" << static_cast<int>(dv_profile)
-                << " level=" << static_cast<int>(dv_level) << " (" << dvcc_size
-                << " bytes)";
+    } else if (child.type == isobmff::FOURCC_av1C) {
+      const auto config_size = child.data_size();
+      if (config_size >= 4 && config_size < 1024 * 1024) {
+        std::vector<uint8_t> config(config_size);
+        if (data_source_->ReadAt(child.data_offset(), config.data(),
+                                 config.size()) == config_size) {
+          track->meta->SetPrivateData(config.size(), config.data());
+          if (track->meta->mime() != media::MEDIA_MIMETYPE_VIDEO_DOLBY_VISION) {
+            track->meta->SetCodecProfile(config[1] >> 5);
           }
         }
       }
+    } else if (child.type == isobmff::FOURCC_vpcC && child.data_size() >= 12) {
+      uint8_t profile = 0;
+      if (data_source_->ReadAt(child.data_offset() + 4, &profile, 1) == 1) {
+        track->meta->SetCodecProfile(profile);
+      }
+    } else if (child.type == FOURCC_dvcC ||
+               child.type == isobmff::FourCC('d', 'v', 'v', 'C')) {
+      const auto config_size = child.data_size();
+      if (config_size >= 5 && config_size <= 1024) {
+        std::vector<uint8_t> config(config_size);
+        if (data_source_->ReadAt(child.data_offset(), config.data(),
+                                 config.size()) == config_size) {
+          track->meta->SetMime(media::MEDIA_MIMETYPE_VIDEO_DOLBY_VISION);
+          track->meta->SetCodecProfile(config[2] >> 1);
+          track->meta->SetCodecLevel(((config[2] & 1) << 5) | (config[3] >> 3));
+        }
+      }
+    } else if (child.type == isobmff::FourCC('c', 'o', 'l', 'r') &&
+               child.data_size() >= 11) {
+      const auto color_offset = child.data_offset();
+      uint32_t color_type = 0;
+      uint16_t primaries = 0, transfer = 0, matrix = 0;
+      uint8_t range = 0;
+      if (data_source_->GetUInt32(color_offset, &color_type) &&
+          color_type == isobmff::FourCC('n', 'c', 'l', 'x') &&
+          data_source_->GetUInt16(color_offset + 4, &primaries) &&
+          data_source_->GetUInt16(color_offset + 6, &transfer) &&
+          data_source_->GetUInt16(color_offset + 8, &matrix) &&
+          data_source_->ReadAt(color_offset + 10, &range, 1) == 1 &&
+          primaries <= UINT8_MAX && transfer <= UINT8_MAX &&
+          matrix <= UINT8_MAX) {
+        media::ColorSpace color;
+        color.set_primaries_from_uint8(primaries);
+        color.set_transfer_from_uint8(transfer);
+        color.set_matrix_from_uint8(matrix);
+        color.set_range_from_uint8(range & 0x80 ? 2 : 1);
+        track->meta->SetColorSpace(color);
+      }
+    } else if (child.type == FOURCC_esds) {
       // MPEG-4 visual esds
       off64_t esds_size = child.data_size();
       if (esds_size > 4 && esds_size < 1024 * 1024) {

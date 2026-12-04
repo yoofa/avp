@@ -118,18 +118,6 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: codec_id="
                       << static_cast<int>(codec_id)
                       << ", creating decoder via factory for mime=" << mime;
-  decoder_ = codec_factory_->CreateCodecByMime(mime, false);
-
-  if (decoder_ == nullptr) {
-    AVE_LOG(LS_ERROR) << "AVPDecoder::OnConfigure: decoder create failed"
-                      << ", mime=" << mime;
-    ReportError(ave::media::ERROR_UNSUPPORTED);
-    return;
-  }
-
-  AVE_LOG(LS_VERBOSE)
-      << "AVPDecoder::OnConfigure: codec created, configuring...";
-
   auto config = std::make_shared<ave::media::CodecConfig>();
   config->format = format;
   config->info.mime = mime;
@@ -142,6 +130,18 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
     AVE_LOG(LS_WARNING)
         << "AVPDecoder::OnConfigure: video decoder has NO video_render set!";
   }
+
+  decoder_ = codec_factory_->CreateCodec(*config);
+
+  if (decoder_ == nullptr) {
+    AVE_LOG(LS_ERROR) << "AVPDecoder::OnConfigure: decoder create failed"
+                      << ", mime=" << mime;
+    ReportError(ave::media::ERROR_UNSUPPORTED);
+    return;
+  }
+
+  AVE_LOG(LS_VERBOSE)
+      << "AVPDecoder::OnConfigure: codec created, configuring...";
 
   status_t err = decoder_->Configure(config);
 
