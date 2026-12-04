@@ -1,0 +1,128 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/colorSurface"
+    android:orientation="vertical"
+    android:paddingTop="@dimen/screen_inset_vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/settingsToolbar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="@dimen/screen_inset_horizontal"
+        android:layout_marginEnd="@dimen/screen_inset_horizontal"
+        android:minHeight="@dimen/control_height"
+        app:navigationContentDescription="@string/back"
+        app:navigationIcon="@drawable/ic_back"
+        app:navigationIconTint="?attr/colorOnSurface"
+        app:title="@string/settings"
+        app:titleTextAppearance="?attr/textAppearanceHeadlineSmall"
+        app:titleTextColor="?attr/colorOnSurface" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fillViewport="true">
+
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="@dimen/screen_inset_horizontal"
+            android:paddingEnd="@dimen/screen_inset_horizontal"
+            android:paddingBottom="@dimen/screen_inset_vertical">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintWidth_max="760dp">
+
+                <TextView
+                    style="@style/AvpSettingsHeading"
+                    android:text="@string/settings_playback" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/browser_row"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/audioOutput"
+                        style="@style/AvpSetting"
+                        android:clickable="true"
+                        android:gravity="center_vertical"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="12dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="@string/audio_output"
+                                android:textAppearance="?attr/textAppearanceBodyLarge"
+                                android:textColor="?attr/colorOnSurface" />
+
+                            <TextView
+                                android:id="@+id/audioOutputSummary"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:textAppearance="?attr/textAppearanceBodyMedium"
+                                android:textColor="?attr/colorOnSurfaceVariant" />
+                        </LinearLayout>
+
+                        <ImageView
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:layout_marginStart="12dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_chevron"
+                            android:tint="?attr/colorOnSurfaceVariant" />
+                    </LinearLayout>
+
+                    <com.google.android.material.divider.MaterialDivider
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:dividerInsetStart="16dp"
+                        app:dividerInsetEnd="16dp" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/audioOnly"
+                        style="@style/AvpSetting"
+                        android:text="@string/audio_only" />
+                </LinearLayout>
+
+                <TextView
+                    style="@style/AvpSettingsHeading"
+                    android:text="@string/settings_browsing" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/mediaOnly"
+                    style="@style/AvpSetting"
+                    android:background="@drawable/browser_row"
+                    android:text="@string/media_only" />
+
+                <TextView
+                    style="@style/AvpSettingsHeading"
+                    android:text="@string/settings_diagnostics" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/seekLogs"
+                    style="@style/AvpSetting"
+                    android:background="@drawable/browser_row"
+                    android:text="@string/detailed_seek_logs" />
+            </LinearLayout>
+        </androidx.constraintlayout.widget.ConstraintLayout>
+    </ScrollView>
+</LinearLayout>

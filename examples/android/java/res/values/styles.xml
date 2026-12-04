@@ -1,19 +1,88 @@
 <resources>
-    <style name="AvpTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#A9D5FF</item>
-        <item name="android:windowBackground">#111820</item>
-        <item name="android:statusBarColor">#111820</item>
-        <item name="android:navigationBarColor">#111820</item>
-        <item name="android:fontFamily">sans</item>
+    <style name="AvpTheme" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/avp_primary</item>
+        <item name="colorOnPrimary">#211337</item>
+        <item name="colorPrimaryContainer">#393057</item>
+        <item name="colorOnPrimaryContainer">#F0E5FF</item>
+        <item name="colorSecondary">#C8B9E4</item>
+        <item name="colorSecondaryContainer">#302841</item>
+        <item name="colorOnSecondaryContainer">#EFDEFF</item>
+        <item name="colorSurface">@color/avp_surface</item>
+        <item name="colorSurfaceContainerLow">#201C27</item>
+        <item name="colorSurfaceContainer">@color/avp_panel</item>
+        <item name="colorSurfaceContainerHigh">#2C2635</item>
+        <item name="colorOnSurface">@color/avp_text</item>
+        <item name="colorOnSurfaceVariant">@color/avp_muted</item>
+        <item name="colorOutline">#968BA2</item>
+        <item name="colorOutlineVariant">#4D4359</item>
+        <item name="android:colorBackground">@color/avp_surface</item>
+        <item name="android:windowBackground">@color/avp_surface</item>
+        <item name="android:statusBarColor">@color/avp_surface</item>
+        <item name="android:navigationBarColor">@color/avp_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:listPreferredItemHeightSmall">@dimen/control_height</item>
+        <item name="materialAlertDialogTheme">@style/AvpDialogOverlay</item>
     </style>
 
-    <style name="AvpControl" parent="android:style/Widget.Material.Button.Borderless">
-        <item name="android:background">@drawable/control_focus</item>
-        <item name="android:minHeight">48dp</item>
-        <item name="android:minWidth">48dp</item>
-        <item name="android:paddingStart">12dp</item>
-        <item name="android:paddingEnd">12dp</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textSize">16sp</item>
+    <style name="AvpDialogOverlay" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="android:listSelector">@drawable/control_focus</item>
+    </style>
+
+    <style name="AvpPlayerTheme" parent="AvpTheme">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+    </style>
+
+    <style name="AvpControl" parent="Widget.Material3.Button.TextButton">
+        <item name="android:minHeight">@dimen/control_height</item>
+        <item name="android:minWidth">@dimen/control_height</item>
+        <item name="android:textColor">@color/control_text</item>
+        <item name="android:foreground">@drawable/control_outline</item>
+        <item name="iconTint">@color/control_text</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <style name="AvpFilledControl" parent="Widget.Material3.Button">
+        <item name="android:minHeight">@dimen/control_height</item>
+        <item name="android:foreground">@drawable/control_outline</item>
+        <item name="iconGravity">textStart</item>
+    </style>
+
+    <style name="AvpIconControl" parent="Widget.Material3.Button.IconButton">
+        <item name="android:minHeight">@dimen/control_height</item>
+        <item name="android:minWidth">@dimen/control_height</item>
+        <item name="android:foreground">@drawable/control_outline</item>
+        <item name="iconTint">@color/control_text</item>
+    </style>
+
+    <style name="AvpPlayControl" parent="Widget.Material3.Button.IconButton.Filled">
+        <item name="android:foreground">@drawable/control_outline</item>
+        <item name="iconSize">28dp</item>
+    </style>
+
+    <style name="AvpSettingsHeading">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:accessibilityHeading">true</item>
+        <item name="android:layout_marginTop">22dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
+        <item name="android:textColor">?attr/colorPrimary</item>
+    </style>
+
+    <style name="AvpSetting">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">@dimen/settings_row_height</item>
+        <item name="android:foreground">@drawable/row_focus</item>
+        <item name="android:focusable">true</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodyLarge</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
     </style>
 </resources>

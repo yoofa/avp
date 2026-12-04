@@ -1,4 +1,10 @@
 <resources>
     <dimen name="screen_inset_horizontal">20dp</dimen>
-    <dimen name="screen_inset_vertical">10dp</dimen>
+    <dimen name="screen_inset_vertical">12dp</dimen>
+    <dimen name="control_height">48dp</dimen>
+    <dimen name="file_row_height">66dp</dimen>
+    <dimen name="player_play_size">56dp</dimen>
+    <dimen name="navigation_rail_width">68dp</dimen>
+    <bool name="navigation_rail_scroll">true</bool>
+    <dimen name="settings_row_height">64dp</dimen>
 </resources>

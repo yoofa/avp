@@ -1,0 +1,56 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/urlPane"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true"
+    android:visibility="gone">
+
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/screen_inset_horizontal"
+        android:paddingEnd="@dimen/screen_inset_horizontal"
+        android:paddingTop="@dimen/screen_inset_vertical"
+        android:paddingBottom="@dimen/screen_inset_vertical">
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/urlField"
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:hint="@string/media_url"
+            app:layout_constraintBottom_toTopOf="@+id/btnPlay"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintVertical_chainStyle="packed"
+            app:layout_constraintWidth_max="560dp"
+            app:endIconCheckable="false"
+            app:endIconContentDescription="@string/url_presets"
+            app:endIconDrawable="@drawable/ic_expand"
+            app:endIconMode="custom"
+            app:placeholderText="https://">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/editFilePath"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:imeOptions="actionGo|flagNoExtractUi"
+                android:inputType="textUri"
+                android:nextFocusDown="@id/btnPlay"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@id/btnPlay"
+            style="@style/AvpFilledControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/open_url_action"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="@id/urlField"
+            app:layout_constraintTop_toBottomOf="@id/urlField" />
+    </androidx.constraintlayout.widget.ConstraintLayout>
+</ScrollView>

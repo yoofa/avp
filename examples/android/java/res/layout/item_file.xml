@@ -1,47 +1,43 @@
-<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="64dp"
-    android:orientation="horizontal"
+    android:layout_height="@dimen/file_row_height"
     android:gravity="center_vertical"
-    android:paddingLeft="12dp"
-    android:paddingRight="12dp"
-    android:background="@android:color/transparent">
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:background="@drawable/browser_row">
 
-    <!-- Emoji icon -->
-    <TextView
+    <ImageView
         android:id="@+id/tvFileIcon"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:gravity="center"
-        android:textSize="24sp" />
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:background="@drawable/icon_tile"
+        android:importantForAccessibility="no"
+        android:padding="10dp"
+        android:tint="?attr/colorPrimary" />
 
-    <!-- Name + info -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:layout_marginLeft="12dp"
+        android:layout_marginStart="14dp"
         android:orientation="vertical">
 
         <TextView
             android:id="@+id/tvFileName"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="15sp"
-            android:textColor="#F5F8FA"
+            android:ellipsize="middle"
             android:maxLines="1"
-            android:ellipsize="middle" />
+            android:textAppearance="?attr/textAppearanceTitleSmall"
+            android:textColor="?attr/colorOnSurface" />
 
         <TextView
             android:id="@+id/tvFileInfo"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="12sp"
-            android:textColor="#B9C6D3"
-            android:layout_marginTop="2dp"
-            android:maxLines="1" />
-
+            android:maxLines="1"
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="?attr/colorOnSurfaceVariant" />
     </LinearLayout>
-
 </LinearLayout>

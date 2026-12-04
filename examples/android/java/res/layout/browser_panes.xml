@@ -1,0 +1,10 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <include layout="@layout/pane_storage" />
+
+    <include layout="@layout/pane_url" />
+
+    <include layout="@layout/pane_exolist" />
+</FrameLayout>

@@ -1,0 +1,7 @@
+<resources>
+    <color name="avp_surface">#15121B</color>
+    <color name="avp_panel">#252030</color>
+    <color name="avp_primary">#D7BDFF</color>
+    <color name="avp_text">#F5EFFA</color>
+    <color name="avp_muted">#C8BDCF</color>
+</resources>

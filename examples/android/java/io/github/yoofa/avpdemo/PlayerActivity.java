@@ -1,7 +1,5 @@
 package io.github.yoofa.avpdemo;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -15,10 +13,16 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.FrameLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.appcompat.app.AppCompatActivity;
+
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import io.github.yoofa.AveConfig;
 import io.github.yoofa.avp.AvpPlayer;
@@ -32,7 +36,7 @@ import java.util.List;
 import java.util.Locale;
 
 /** Fullscreen AVP player with touch and directional controls. */
-public class PlayerActivity extends Activity {
+public class PlayerActivity extends AppCompatActivity {
     public static final String EXTRA_FILE_PATH = "file_path";
     public static final String EXTRA_AUDIO_ONLY = "audio_only";
 
@@ -51,7 +55,7 @@ public class PlayerActivity extends Activity {
     private TextView status;
     private TextView position;
     private TextView duration;
-    private TextView playPause;
+    private MaterialButton playPause;
     private SeekBar timeline;
 
     // Player ownership and UI state are confined to the main thread.
@@ -168,7 +172,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void open(Uri uri, String path, Surface surface) {
-        status.setText("Preparing…");
+        status.setText(R.string.preparing);
         status.setVisibility(View.VISIBLE);
         try {
             AvpPlayer.Builder builder =
@@ -209,12 +213,21 @@ public class PlayerActivity extends Activity {
                                         timeline.setMax(Math.max(0, length));
                                         timeline.setKeyProgressIncrement(
                                                 Math.max(1, Math.min(SKIP_MS, length / 20)));
-                                        duration.setText(length > 0 ? formatTime(length) : "--:--");
+                                        duration.setText(
+                                                length > 0
+                                                        ? formatTime(length)
+                                                        : getString(R.string.unknown_duration));
                                         if (restorePosition > 0 && length > 0)
                                             seekTo(restorePosition);
                                         restorePosition = 0;
                                         updatePlaying();
                                         refreshControls();
+                                        View focused = getCurrentFocus();
+                                        if (!root.isInTouchMode()
+                                                && (focused == null
+                                                        || focused.getId() == R.id.btnBack)) {
+                                            playPause.requestFocus();
+                                        }
                                         refreshPosition.run();
                                     }));
             opening.setOnCompletionListener(
@@ -237,6 +250,7 @@ public class PlayerActivity extends Activity {
                                         if (!scrubbing && !keyboardScrub) {
                                             updatePosition(p.getCurrentPosition());
                                         }
+                                        scheduleHide();
                                     }));
             opening.setOnErrorListener(
                     (p, error) -> {
@@ -325,7 +339,8 @@ public class PlayerActivity extends Activity {
     }
 
     private void showPlaybackSpeed() {
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Playback speed");
+        MaterialAlertDialogBuilder dialog =
+                new MaterialAlertDialogBuilder(this).setTitle(R.string.playback_speed);
         if (videoOnly) {
             String[] labels = new String[PLAYBACK_RATES.length];
             int selected = 0;
@@ -363,7 +378,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void showTrackTypes() {
-        new AlertDialog.Builder(this)
+        new MaterialAlertDialogBuilder(this)
                 .setTitle("Media tracks")
                 .setItems(
                         new String[] {"Video", "Audio", "Subtitles"},
@@ -390,8 +405,10 @@ public class PlayerActivity extends Activity {
             TrackInfo track = player.getTrackInfo(index);
             if (track != null && matchesTrackType(track, type)) tracks.add(track);
         }
-        AlertDialog.Builder dialog =
-                new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Close", null);
+        MaterialAlertDialogBuilder dialog =
+                new MaterialAlertDialogBuilder(this)
+                        .setTitle(title)
+                        .setNegativeButton("Close", null);
         if (tracks.isEmpty()) {
             dialog.setMessage("No tracks");
         } else if (type == TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE
@@ -473,8 +490,8 @@ public class PlayerActivity extends Activity {
         appendTracks(details, "Video", TrackInfo.MEDIA_TRACK_TYPE_VIDEO);
         appendTracks(details, "Audio", TrackInfo.MEDIA_TRACK_TYPE_AUDIO);
         appendTracks(details, "Subtitles", TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
-        new AlertDialog.Builder(this)
-                .setTitle("Playback information")
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.playback_info)
                 .setMessage(details.toString().trim())
                 .setPositiveButton("Done", null)
                 .show();
@@ -594,10 +611,15 @@ public class PlayerActivity extends Activity {
         TextView speed = findViewById(R.id.btnSpeed);
         speed.setEnabled(prepared);
         speed.setText(formatRate(videoOnly ? playbackRate : 1f));
-        speed.setContentDescription("Playback speed " + speed.getText());
+        speed.setContentDescription(getString(R.string.playback_speed_value, speed.getText()));
         findViewById(R.id.btnInfo).setEnabled(prepared);
         playPause.setEnabled(prepared);
-        playPause.setText(playing ? "Pause" : completed ? "Replay" : "Play");
+        playPause.setIconResource(
+                playing
+                        ? R.drawable.ic_pause
+                        : completed ? R.drawable.ic_replay : R.drawable.ic_play);
+        playPause.setContentDescription(
+                getString(playing ? R.string.pause : completed ? R.string.replay : R.string.play));
     }
 
     private boolean controlsVisible() {
@@ -616,8 +638,9 @@ public class PlayerActivity extends Activity {
                 && hasWindowFocus()
                 && controlsVisible()
                 && !scrubbing
+                && !keyboardScrub
                 && !seeking
-                && !root.isAccessibilityFocused()) {
+                && !getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()) {
             handler.postDelayed(hideControls, CONTROL_HIDE_DELAY_MS);
         }
     }
