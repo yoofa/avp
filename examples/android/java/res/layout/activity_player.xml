@@ -109,9 +109,9 @@
                 android:enabled="false"
                 android:focusable="true"
                 android:nextFocusDown="@id/btnPlayPause"
-                android:progressBackgroundTint="#66F5EFFA"
+                android:progressBackgroundTint="@color/avp_progress_track"
                 android:progressTint="@color/avp_primary"
-                android:secondaryProgressTint="#99F5EFFA"
+                android:secondaryProgressTint="@color/avp_progress_buffered"
                 android:thumbTint="@color/avp_primary" />
 
             <TextView

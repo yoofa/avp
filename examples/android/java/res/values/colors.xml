@@ -1,7 +1,12 @@
 <resources>
-    <color name="avp_surface">#15121B</color>
-    <color name="avp_panel">#252030</color>
-    <color name="avp_primary">#D7BDFF</color>
-    <color name="avp_text">#F5EFFA</color>
-    <color name="avp_muted">#C8BDCF</color>
+    <color name="avp_surface">#171510</color>
+    <color name="avp_panel">#27231B</color>
+    <color name="avp_primary">#FFC46B</color>
+    <color name="avp_primary_container">#513811</color>
+    <color name="avp_secondary_container">#413322</color>
+    <color name="avp_text">#F8F1E5</color>
+    <color name="avp_muted">#D2C5B2</color>
+    <color name="avp_row_pressed">#20FFC46B</color>
+    <color name="avp_progress_track">#66F8F1E5</color>
+    <color name="avp_progress_buffered">#99F8F1E5</color>
 </resources>

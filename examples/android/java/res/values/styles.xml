@@ -1,20 +1,23 @@
 <resources>
     <style name="AvpTheme" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/avp_primary</item>
-        <item name="colorOnPrimary">#211337</item>
-        <item name="colorPrimaryContainer">#393057</item>
-        <item name="colorOnPrimaryContainer">#F0E5FF</item>
-        <item name="colorSecondary">#C8B9E4</item>
-        <item name="colorSecondaryContainer">#302841</item>
-        <item name="colorOnSecondaryContainer">#EFDEFF</item>
+        <item name="colorOnPrimary">#422B00</item>
+        <item name="colorPrimaryContainer">@color/avp_primary_container</item>
+        <item name="colorOnPrimaryContainer">#FFE4BB</item>
+        <item name="colorSecondary">#E1C49D</item>
+        <item name="colorSecondaryContainer">@color/avp_secondary_container</item>
+        <item name="colorOnSecondaryContainer">#F9DFC0</item>
         <item name="colorSurface">@color/avp_surface</item>
-        <item name="colorSurfaceContainerLow">#201C27</item>
+        <item name="colorSurfaceContainerLowest">#100E0A</item>
+        <item name="colorSurfaceContainerLow">#201D16</item>
         <item name="colorSurfaceContainer">@color/avp_panel</item>
-        <item name="colorSurfaceContainerHigh">#2C2635</item>
+        <item name="colorSurfaceContainerHigh">#302A21</item>
+        <item name="colorSurfaceContainerHighest">#3B3327</item>
+        <item name="colorSurfaceVariant">#494033</item>
         <item name="colorOnSurface">@color/avp_text</item>
         <item name="colorOnSurfaceVariant">@color/avp_muted</item>
-        <item name="colorOutline">#968BA2</item>
-        <item name="colorOutlineVariant">#4D4359</item>
+        <item name="colorOutline">#A19583</item>
+        <item name="colorOutlineVariant">#514737</item>
         <item name="android:colorBackground">@color/avp_surface</item>
         <item name="android:windowBackground">@color/avp_surface</item>
         <item name="android:statusBarColor">@color/avp_surface</item>
