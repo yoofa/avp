@@ -1,0 +1,13 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <layer-list>
+            <item android:height="18dp" android:gravity="fill_horizontal|center_vertical">
+                <shape>
+                    <corners android:radius="9dp" />
+                    <solid android:color="#CF17130E" />
+                    <stroke android:width="2dp" android:color="@color/avp_text" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

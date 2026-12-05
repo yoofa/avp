@@ -1,0 +1,61 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/playerSettingsPanel"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/player_settings_surface"
+    android:clipToOutline="true"
+    android:orientation="vertical"
+    android:paddingTop="@dimen/screen_inset_vertical">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:accessibilityHeading="true"
+        android:gravity="center_vertical"
+        android:minHeight="@dimen/control_height"
+        android:paddingHorizontal="24dp"
+        android:text="@string/player_settings_title"
+        android:textAppearance="?attr/textAppearanceHeadlineSmall"
+        android:textColor="?attr/colorOnSurface" />
+
+    <com.google.android.material.divider.MaterialDivider
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingBottom="@dimen/screen_inset_vertical">
+
+            <TextView
+                style="@style/AvpSettingsHeading"
+                android:text="@string/settings_playback" />
+
+            <CheckedTextView
+                android:id="@+id/repeatPlayback"
+                style="@style/AvpPlayerSettingChoice"
+                android:nextFocusDown="@id/playbackStats"
+                android:text="@string/repeat_playback" />
+
+            <TextView
+                style="@style/AvpSettingsHeading"
+                android:text="@string/settings_diagnostics" />
+
+            <CheckedTextView
+                android:id="@+id/playbackStats"
+                style="@style/AvpPlayerSettingChoice"
+                android:nextFocusUp="@id/repeatPlayback"
+                android:text="@string/playback_stats" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

@@ -11,183 +11,259 @@
         android:layout_height="match_parent"
         android:layout_gravity="center" />
 
-    <TextView
-        android:id="@+id/playerStatus"
+    <LinearLayout
+        android:id="@+id/playerStats"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
-        android:accessibilityLiveRegion="polite"
-        android:background="@drawable/browser_row"
-        android:gravity="center"
-        android:paddingStart="24dp"
-        android:paddingEnd="24dp"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp"
-        android:text="@string/preparing"
-        android:textAppearance="?attr/textAppearanceBodyLarge"
-        android:textColor="?attr/colorOnSurface" />
-
-    <LinearLayout
-        android:id="@+id/topBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/player_top_scrim"
-        android:gravity="center_vertical"
-        android:paddingStart="@dimen/screen_inset_horizontal"
-        android:paddingEnd="@dimen/screen_inset_horizontal"
-        android:paddingTop="@dimen/screen_inset_vertical"
-        android:paddingBottom="18dp">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnBack"
-            style="@style/AvpIconControl"
-            android:layout_width="@dimen/control_height"
-            android:layout_height="@dimen/control_height"
-            android:contentDescription="@string/back"
-            android:nextFocusDown="@id/seekBar"
-            app:icon="@drawable/ic_back" />
+        android:layout_gravity="top|start"
+        android:layout_marginStart="@dimen/screen_inset_horizontal"
+        android:layout_marginTop="@dimen/player_stats_top"
+        android:background="@drawable/player_stats_background"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
 
         <TextView
-            android:id="@+id/tvTitle"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
-            android:layout_marginEnd="14dp"
-            android:layout_weight="1"
-            android:accessibilityHeading="true"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textAppearance="?attr/textAppearanceTitleLarge"
-            android:textColor="@color/avp_text"
+            style="@style/AvpStatsText"
+            android:text="@string/playback_stats"
+            android:textColor="@color/avp_primary"
             android:textStyle="bold" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnInfo"
-            style="@style/AvpIconControl"
-            android:layout_width="@dimen/control_height"
-            android:layout_height="@dimen/control_height"
-            android:contentDescription="@string/playback_info"
-            android:nextFocusDown="@id/seekBar"
-            app:icon="@drawable/ic_info" />
+        <TextView
+            android:id="@+id/playerStatsPosition"
+            style="@style/AvpStatsText"
+            android:layout_marginTop="4dp" />
+
+        <TextView
+            android:id="@+id/playerStatsTracks"
+            style="@style/AvpStatsText" />
     </LinearLayout>
 
-    <LinearLayout
+    <FrameLayout
         android:id="@+id/controlsOverlay"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:background="@drawable/player_bottom_scrim"
-        android:orientation="vertical"
-        android:paddingStart="@dimen/screen_inset_horizontal"
-        android:paddingEnd="@dimen/screen_inset_horizontal"
-        android:paddingTop="14dp"
-        android:paddingBottom="@dimen/screen_inset_vertical">
+        android:layout_height="match_parent">
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="@dimen/control_height"
-            android:gravity="center_vertical">
+            android:layout_height="wrap_content"
+            android:background="@drawable/player_top_scrim"
+            android:gravity="center_vertical"
+            android:paddingStart="@dimen/screen_inset_horizontal"
+            android:paddingEnd="@dimen/screen_inset_horizontal"
+            android:paddingTop="@dimen/screen_inset_vertical"
+            android:paddingBottom="20dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBack"
+                style="@style/AvpPlayerIconControl"
+                android:layout_width="@dimen/control_height"
+                android:layout_height="@dimen/control_height"
+                android:contentDescription="@string/back"
+                android:focusable="false"
+                app:icon="@drawable/ic_back" />
 
             <TextView
-                android:id="@+id/tvPosition"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFeatureSettings="tnum"
-                android:text="@string/initial_position"
-                android:textAppearance="?attr/textAppearanceLabelLarge"
-                android:textColor="@color/avp_text" />
-
-            <SeekBar
-                android:id="@+id/seekBar"
+                android:id="@+id/tvTitle"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="10dp"
-                android:layout_marginEnd="10dp"
-                android:layout_weight="1"
-                android:background="@drawable/control_focus"
-                android:contentDescription="@string/playback_position"
-                android:enabled="false"
-                android:focusable="true"
-                android:nextFocusDown="@id/btnPlayPause"
-                android:progressBackgroundTint="@color/avp_progress_track"
-                android:progressTint="@color/avp_primary"
-                android:secondaryProgressTint="@color/avp_progress_buffered"
-                android:thumbTint="@color/avp_primary" />
-
-            <TextView
-                android:id="@+id/tvDuration"
-                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFeatureSettings="tnum"
-                android:text="@string/unknown_duration"
-                android:textAppearance="?attr/textAppearanceLabelLarge"
-                android:textColor="@color/avp_muted" />
+                android:layout_marginStart="16dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#B0000000"
+                android:shadowRadius="4"
+                android:textAppearance="?attr/textAppearanceTitleLarge"
+                android:textColor="@color/avp_text"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
-            android:layout_width="match_parent"
+            android:id="@+id/playerTransport"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical">
-
-            <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnTracks"
-                    style="@style/AvpControl"
-                    android:layout_width="wrap_content"
-                    android:layout_height="@dimen/control_height"
-                    android:layout_gravity="start|center_vertical"
-                    android:nextFocusUp="@id/seekBar"
-                    android:text="@string/tracks" />
-            </FrameLayout>
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:visibility="gone">
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRewind"
-                style="@style/AvpControl"
-                android:layout_width="wrap_content"
-                android:layout_height="@dimen/control_height"
+                style="@style/AvpPlayerIconControl"
+                android:layout_width="@dimen/player_skip_size"
+                android:layout_height="@dimen/player_skip_size"
                 android:contentDescription="@string/rewind_description"
-                android:nextFocusUp="@id/seekBar"
-                android:text="@string/rewind" />
+                android:nextFocusDown="@id/seekBar"
+                app:icon="@drawable/ic_rewind" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnPlayPause"
                 style="@style/AvpPlayControl"
                 android:layout_width="@dimen/player_play_size"
                 android:layout_height="@dimen/player_play_size"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginStart="@dimen/player_transport_gap"
+                android:layout_marginEnd="@dimen/player_transport_gap"
                 android:contentDescription="@string/play"
-                android:nextFocusUp="@id/seekBar"
+                android:nextFocusDown="@id/seekBar"
                 app:icon="@drawable/ic_play" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnForward"
-                style="@style/AvpControl"
-                android:layout_width="wrap_content"
-                android:layout_height="@dimen/control_height"
+                style="@style/AvpPlayerIconControl"
+                android:layout_width="@dimen/player_skip_size"
+                android:layout_height="@dimen/player_skip_size"
                 android:contentDescription="@string/forward_description"
-                android:nextFocusUp="@id/seekBar"
-                android:text="@string/forward" />
+                android:nextFocusDown="@id/seekBar"
+                app:icon="@drawable/ic_forward" />
+        </LinearLayout>
 
-            <FrameLayout
-                android:layout_width="0dp"
+        <LinearLayout
+            android:id="@+id/playerDock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:orientation="vertical"
+            android:paddingStart="@dimen/screen_inset_horizontal"
+            android:paddingEnd="@dimen/screen_inset_horizontal"
+            android:paddingBottom="@dimen/player_controls_bottom_inset"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1">
+                android:gravity="center_vertical"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp">
+
+                <TextView
+                    android:id="@+id/tvPosition"
+                    style="@style/AvpPlayerTime"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:text="@string/initial_position" />
+
+                <TextView
+                    android:id="@+id/tvDuration"
+                    style="@style/AvpPlayerTime"
+                    android:text="@string/unknown_duration" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/seekBar"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/player_seek_height"
+                android:background="@drawable/player_seek_focus"
+                android:contentDescription="@string/playback_position"
+                android:defaultFocusHighlightEnabled="false"
+                android:enabled="false"
+                android:focusable="true"
+                android:maxHeight="@dimen/player_seek_track"
+                android:minHeight="@dimen/player_seek_track"
+                android:nextFocusUp="@id/btnPlayPause"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
+                android:progressDrawable="@drawable/player_seek_track"
+                android:splitTrack="false"
+                android:thumb="@drawable/player_seek_thumb" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:paddingStart="16dp">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnVideoTrack"
+                    style="@style/AvpPlayerDockButton"
+                    android:contentDescription="@string/video_tracks"
+                    android:nextFocusUp="@id/seekBar"
+                    android:visibility="gone"
+                    app:icon="@drawable/ic_video_tracks" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnAudioTrack"
+                    style="@style/AvpPlayerDockButton"
+                    android:contentDescription="@string/audio_tracks"
+                    android:nextFocusUp="@id/seekBar"
+                    android:visibility="gone"
+                    app:icon="@drawable/ic_audio" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSubtitleTrack"
+                    style="@style/AvpPlayerDockButton"
+                    android:contentDescription="@string/subtitle_tracks"
+                    android:nextFocusUp="@id/seekBar"
+                    android:visibility="gone"
+                    app:icon="@drawable/ic_subtitles" />
+
+                <Space
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSpeed"
-                    style="@style/AvpControl"
-                    android:layout_width="wrap_content"
-                    android:layout_height="@dimen/control_height"
-                    android:layout_gravity="end|center_vertical"
-                    android:contentDescription="@string/playback_speed"
+                    style="@style/AvpPlayerAction"
                     android:nextFocusUp="@id/seekBar"
-                    android:text="@string/normal_speed" />
-            </FrameLayout>
+                    android:contentDescription="@string/playback_speed"
+                    android:text="@string/normal_speed"
+                    app:icon="@drawable/ic_speed" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPlayerSettings"
+                    style="@style/AvpPlayerDockButton"
+                    android:layout_marginEnd="0dp"
+                    android:contentDescription="@string/settings"
+                    android:nextFocusUp="@id/seekBar"
+                    app:icon="@drawable/ic_settings" />
+            </LinearLayout>
         </LinearLayout>
+    </FrameLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnPlayerLock"
+        style="@style/AvpPlayerIconControl"
+        android:layout_width="@dimen/control_height"
+        android:layout_height="@dimen/control_height"
+        android:layout_gravity="center_vertical|end"
+        android:layout_marginEnd="@dimen/screen_inset_horizontal"
+        android:contentDescription="@string/lock_controls"
+        android:visibility="gone"
+        app:icon="@drawable/ic_lock_open" />
+
+    <LinearLayout
+        android:id="@+id/playerStatusPanel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginStart="@dimen/screen_inset_horizontal"
+        android:layout_marginEnd="@dimen/screen_inset_horizontal"
+        android:background="@drawable/player_dock"
+        android:gravity="center_vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp">
+
+        <com.google.android.material.progressindicator.CircularProgressIndicator
+            android:id="@+id/playerLoading"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="12dp"
+            android:importantForAccessibility="no"
+            android:indeterminate="true"
+            app:indicatorInset="2dp"
+            app:indicatorSize="24dp"
+            app:trackThickness="2dp" />
+
+        <TextView
+            android:id="@+id/playerStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/preparing"
+            android:textAppearance="?attr/textAppearanceBodyLarge"
+            android:textColor="@color/avp_text" />
     </LinearLayout>
 </FrameLayout>

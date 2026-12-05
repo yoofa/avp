@@ -3,7 +3,15 @@
     <dimen name="screen_inset_vertical">12dp</dimen>
     <dimen name="control_height">48dp</dimen>
     <dimen name="file_row_height">66dp</dimen>
-    <dimen name="player_play_size">56dp</dimen>
+    <dimen name="player_play_size">72dp</dimen>
+    <dimen name="player_skip_size">52dp</dimen>
+    <dimen name="player_transport_gap">16dp</dimen>
+    <dimen name="player_controls_bottom_inset">4dp</dimen>
+    <dimen name="player_seek_height">32dp</dimen>
+    <dimen name="player_seek_track">3dp</dimen>
+    <dimen name="player_stats_top">72dp</dimen>
+    <dimen name="player_settings_width">360dp</dimen>
+    <dimen name="player_settings_inset">12dp</dimen>
     <dimen name="navigation_rail_width">68dp</dimen>
     <bool name="navigation_rail_scroll">true</bool>
     <dimen name="settings_row_height">64dp</dimen>

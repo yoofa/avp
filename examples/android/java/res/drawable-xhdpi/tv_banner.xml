@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="90dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="@color/avp_surface" android:pathData="M0,0h320v180H0z" />
+    <path android:fillColor="@color/avp_panel"
+        android:pathData="M48,51h51a14,14 0,0 1,14 14v50a14,14 0,0 1,-14 14H48a14,14 0,0 1,-14 -14V65a14,14 0,0 1,14 -14z" />
+    <group android:translateX="20" android:translateY="36">
+        <path android:strokeColor="@color/avp_primary" android:strokeWidth="5.5"
+            android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M29,47V39Q29,32 36,32H44M64,32H72Q79,32 79,39V47M79,61V69Q79,76 72,76H64M44,76H36Q29,76 29,69V61" />
+        <path android:fillColor="@color/avp_primary"
+            android:pathData="M47,42Q45,41 45,43.5V64.5Q45,67 47,66L66,55.5Q68,54 66,52.5Z" />
+    </group>
+    <path android:fillColor="@color/avp_text" android:fillType="evenOdd"
+        android:pathData="M132,113l18,-46h10l18,46h-10l-3.6,-10h-18.8l-3.6,10zM149,95h12l-6,-17zM181,67h10l12,33l12,-33h10l-17.5,46h-9zM234,67h20c11,0 17,5 17,15s-6,15 -17,15h-10v16h-10zM244,75v14h9c5,0 8,-2.5 8,-7s-3,-7 -8,-7z" />
+</vector>

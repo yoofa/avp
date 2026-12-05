@@ -10,6 +10,8 @@ final class PlaybackSettings {
     private static final String AUDIO_ONLY = "audio_only";
     private static final String MEDIA_ONLY = "media_only";
     private static final String SEEK_LOGS = "seek_logs";
+    private static final String REPEAT_PLAYBACK = "repeat_playback";
+    private static final String STATS_ENABLED = "stats_enabled";
 
     private final SharedPreferences preferences;
 
@@ -47,5 +49,21 @@ final class PlaybackSettings {
 
     void setSeekLogsEnabled(boolean enabled) {
         preferences.edit().putBoolean(SEEK_LOGS, enabled).apply();
+    }
+
+    boolean repeatPlayback() {
+        return preferences.getBoolean(REPEAT_PLAYBACK, false);
+    }
+
+    void setRepeatPlayback(boolean enabled) {
+        preferences.edit().putBoolean(REPEAT_PLAYBACK, enabled).apply();
+    }
+
+    boolean statsEnabled() {
+        return preferences.getBoolean(STATS_ENABLED, false);
+    }
+
+    void setStatsEnabled(boolean enabled) {
+        preferences.edit().putBoolean(STATS_ENABLED, enabled).apply();
     }
 }

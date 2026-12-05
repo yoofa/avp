@@ -54,7 +54,7 @@ public class AvpPlayer {
     private @Nullable OnVideoSizeChangedListener onVideoSizeChangedListener;
     private @Nullable OnInfoListener onInfoListener;
     private @Nullable VideoRenderer videoRenderer;
-    private boolean looping;
+    private volatile boolean looping;
 
     /** Listener for when the player is prepared and ready to play. */
     public interface OnPreparedListener {
