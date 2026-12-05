@@ -435,10 +435,13 @@ class Player {
    * Metadata is published at Prepare completion and Source update hints,
    * and cleared when session cleanup begins. Queries never call Source.
    * @param index The track index.
+   * @param selected Optional output for whether the track was selected when
+   * the metadata was published. False if the track is not found.
    * @return Shared pointer to MediaMeta, or nullptr if not found.
    */
   virtual std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
-      size_t index) const = 0;
+      size_t index,
+      bool* selected = nullptr) const = 0;
 
   /**
    * @brief Selects or deselects the specified track on Player Looper.

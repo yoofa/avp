@@ -26,6 +26,7 @@ public class TrackInfo {
 
     private final int trackType;
     private final int trackIndex;
+    private boolean selected;
     private String mimeType;
     private String language;
     private MediaFormat format;
@@ -48,6 +49,16 @@ public class TrackInfo {
      */
     public int getTrackIndex() {
         return trackIndex;
+    }
+
+    /** Returns whether the player had this track selected when queried. */
+    public boolean isSelected() {
+        return selected;
+    }
+
+    @CalledByNative
+    private void setSelected(boolean selected) {
+        this.selected = selected;
     }
 
     /**

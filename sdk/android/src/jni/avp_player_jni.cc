@@ -297,7 +297,8 @@ jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
   if (!player_)
     return jni_zero::ScopedJavaLocalRef<jobject>();
 
-  auto meta = player_->GetTrackInfo(static_cast<size_t>(index));
+  bool selected = false;
+  auto meta = player_->GetTrackInfo(static_cast<size_t>(index), &selected);
   if (!meta)
     return jni_zero::ScopedJavaLocalRef<jobject>();
 
@@ -305,6 +306,7 @@ jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
   auto j_track_info = Java_TrackInfo_Constructor(env, track_type, index);
 
   if (j_track_info.obj()) {
+    Java_TrackInfo_setSelected(env, j_track_info, selected);
     const std::string& mime = meta->mime();
     if (!mime.empty()) {
       Java_TrackInfo_setMimeType(env, j_track_info, mime);

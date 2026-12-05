@@ -122,8 +122,10 @@ void AvPlayer::RefreshQueryMetadata() {
     const size_t count = source_->GetTrackCount();
     metadata.tracks.reserve(count);
     for (size_t index = 0; index < count; ++index) {
-      metadata.tracks.push_back(
-          CopyTrackMetadata(source_->GetTrackInfo(index)));
+      const auto track = source_->GetTrackInfo(index);
+      const bool selected =
+          track && track == source_->GetTrackInfo(track->stream_type());
+      metadata.tracks.push_back({CopyTrackMetadata(track), selected});
     }
   }
   std::scoped_lock lock(snapshot_mutex_);
@@ -349,13 +351,18 @@ size_t AvPlayer::GetTrackCount() const {
   return query_metadata_.tracks.size();
 }
 
-std::shared_ptr<MediaMeta> AvPlayer::GetTrackInfo(size_t index) const {
+std::shared_ptr<MediaMeta> AvPlayer::GetTrackInfo(size_t index,
+                                                  bool* selected) const {
   std::scoped_lock lock(snapshot_mutex_);
+  if (selected) {
+    *selected = index < query_metadata_.tracks.size() &&
+                query_metadata_.tracks[index].selected;
+  }
   if (index >= query_metadata_.tracks.size()) {
     return nullptr;
   }
   // The public interface returns mutable metadata: never expose the cache.
-  return CopyTrackMetadata(query_metadata_.tracks[index]);
+  return CopyTrackMetadata(query_metadata_.tracks[index].info);
 }
 
 status_t AvPlayer::SelectTrack(size_t index, bool select) {

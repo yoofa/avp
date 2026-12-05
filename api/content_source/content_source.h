@@ -188,9 +188,10 @@ class ContentSource {
   }
 
   /**
-   * @brief Gets the media format of the specified track type.
+   * @brief Gets the media format of the selected track of this type.
    * @param track_type The type of the track.
-   * @return The media format of the track type.
+   * @return The same metadata object returned for the selected track's index,
+   * or nullptr when no track of this type is selected.
    */
   virtual std::shared_ptr<MediaMeta> GetTrackInfo(
       MediaType /* track_type */) const {

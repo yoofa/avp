@@ -104,7 +104,8 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
 
   size_t GetTrackCount() const override;
   std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
-      size_t index) const override;
+      size_t index,
+      bool* selected = nullptr) const override;
   status_t SelectTrack(size_t index, bool select) override;
 
  protected:
@@ -205,9 +206,13 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   std::shared_ptr<Listener> ListenerSnapshot() const;
   // Published value copies; application queries never call ContentSource.
   struct QueryMetadata {
+    struct Track {
+      std::shared_ptr<MediaMeta> info;
+      bool selected;
+    };
     status_t duration_status = INVALID_OPERATION;
     int64_t duration_us = 0;
-    std::vector<std::shared_ptr<MediaMeta>> tracks;
+    std::vector<Track> tracks;
   };
   void RefreshQueryMetadata();
   void ClearQueryMetadata();
