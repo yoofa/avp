@@ -11,6 +11,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -23,7 +24,7 @@
 #include "../../api/content_source/content_source.h"
 #include "../../content_source/http_live/playlist_parser.h"
 #include "../../core/packet_source.h"
-#include "../../demuxer/isobmff/fragmented_mp4_parser.h"
+#include "../../demuxer/isobmff/movie_parser.h"
 
 namespace ave {
 namespace media {
@@ -82,9 +83,9 @@ class HttpLiveSource : public ContentSource {
   struct StreamState {
     std::string playlist_url;
     http_live::Playlist playlist;
-    std::vector<uint8_t> init_segment_bytes;
-    std::vector<isobmff::FragmentedMp4Track> fragmented_mp4_tracks;
-    std::string init_segment_cache_key;
+    isobmff::Movie init_movie;
+    http_live::InitSegmentInfo init_segment;
+    std::optional<int64_t> fragment_timestamp_offset_us;
     int32_t next_segment_sequence = 0;
     int64_t next_segment_start_time_us = 0;
     int64_t next_playlist_refresh_time_us = 0;
@@ -121,10 +122,6 @@ class HttpLiveSource : public ContentSource {
       TrackState* track,
       const std::shared_ptr<media::MediaFrame>& frame,
       int64_t segment_start_time_us);
-  status_t QueueFragmentedMp4SamplesLocked(
-      const std::vector<isobmff::FragmentedMp4Track>& tracks,
-      std::vector<std::shared_ptr<media::MediaFrame>> samples,
-      int64_t segment_start_time_us);
   status_t EnsureTrackStateLocked(
       MediaType media_type,
       const std::shared_ptr<media::MediaMeta>& format);
@@ -137,9 +134,6 @@ class HttpLiveSource : public ContentSource {
                                       std::shared_ptr<PacketSource> source);
   status_t FinishPrepareLocked();
   void ResetLocked();
-  static void OffsetFrameTimestamp(
-      const std::shared_ptr<media::MediaFrame>& frame,
-      int64_t offset_us);
 
   std::shared_ptr<HTTPProvider> http_provider_;
 

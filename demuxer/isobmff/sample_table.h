@@ -54,6 +54,9 @@ class SampleTable {
 
   uint32_t CountSamples() const { return num_samples_; }
 
+  // Decode time at the end of the regular sample table, in track ticks.
+  uint64_t DecodeDurationTicks() const;
+
   // Retrieve info for a sample by its 0-based index.
   status_t GetSampleInfo(uint32_t sample_index, SampleInfo* info);
 

@@ -257,4 +257,7 @@ executable("player_integration_unittests") {
     "//test:test_main",
     "//test:test_support",
   ]
+  if (is_linux) {
+    deps += [ "//base/net:curl_http" ]
+  }
 }

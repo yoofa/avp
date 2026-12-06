@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <limits>
 #include <sstream>
 #include <unordered_map>
 
@@ -211,6 +212,7 @@ status_t ParsePlaylist(const std::string& base_uri,
   int64_t pending_byterange_offset = -1;
   int64_t next_byterange_offset = 0;
   std::string current_byterange_resource;
+  InitSegmentInfo init_segment;
 
   while (std::getline(stream, raw_line)) {
     std::string line = Trim(raw_line);
@@ -333,32 +335,45 @@ status_t ParsePlaylist(const std::string& base_uri,
     }
 
     if (line.starts_with("#EXT-X-MAP:")) {
-      playlist.has_init_segment = true;
       auto attrs = ParseAttributes(line.substr(11));
       auto uri_it = attrs.find("uri");
-      if (uri_it != attrs.end()) {
-        playlist.init_segment.uri = ResolveUri(base_uri, uri_it->second);
-      }
+      if (uri_it == attrs.end() || uri_it->second.empty())
+        return BAD_VALUE;
+      init_segment = {};
+      init_segment.uri = ResolveUri(base_uri, uri_it->second);
       auto byterange_it = attrs.find("byterange");
       if (byterange_it != attrs.end()) {
-        ParseByteRange(byterange_it->second,
-                       &playlist.init_segment.byterange_length,
-                       &playlist.init_segment.byterange_offset);
-        if (playlist.init_segment.byterange_length > 0) {
-          if (playlist.init_segment.byterange_offset < 0) {
-            playlist.init_segment.byterange_offset = next_byterange_offset;
-          }
-          current_byterange_resource = playlist.init_segment.uri;
-          next_byterange_offset = playlist.init_segment.byterange_offset +
-                                  playlist.init_segment.byterange_length;
+        if (!ParseByteRange(byterange_it->second,
+                            &init_segment.byterange_length,
+                            &init_segment.byterange_offset) ||
+            init_segment.byterange_length <= 0 ||
+            init_segment.byterange_offset < -1) {
+          return BAD_VALUE;
         }
+        if (init_segment.byterange_offset < 0) {
+          init_segment.byterange_offset =
+              current_byterange_resource == init_segment.uri
+                  ? next_byterange_offset
+                  : 0;
+        }
+        if (init_segment.byterange_length >
+            std::numeric_limits<int64_t>::max() -
+                init_segment.byterange_offset) {
+          return BAD_VALUE;
+        }
+        current_byterange_resource = init_segment.uri;
+        next_byterange_offset =
+            init_segment.byterange_offset + init_segment.byterange_length;
       }
       continue;
     }
 
     if (line.starts_with("#EXT-X-BYTERANGE:")) {
-      ParseByteRange(line.substr(17), &pending_byterange_length,
-                     &pending_byterange_offset);
+      if (!ParseByteRange(line.substr(17), &pending_byterange_length,
+                          &pending_byterange_offset) ||
+          pending_byterange_length <= 0 || pending_byterange_offset < -1) {
+        return BAD_VALUE;
+      }
       continue;
     }
 
@@ -378,6 +393,7 @@ status_t ParsePlaylist(const std::string& base_uri,
     segment.duration_us =
         pending_segment_duration_us > 0 ? pending_segment_duration_us : 0;
     segment.discontinuity = pending_discontinuity;
+    segment.init_segment = init_segment;
     segment.sequence = playlist.media_sequence +
                        static_cast<int32_t>(playlist.segments.size());
     if (pending_byterange_length > 0) {
@@ -390,6 +406,10 @@ status_t ParsePlaylist(const std::string& base_uri,
         segment.byterange_offset = next_byterange_offset;
       }
       current_byterange_resource = segment.uri;
+      if (segment.byterange_length >
+          std::numeric_limits<int64_t>::max() - segment.byterange_offset) {
+        return BAD_VALUE;
+      }
       next_byterange_offset =
           segment.byterange_offset + segment.byterange_length;
     }

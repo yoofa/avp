@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -176,10 +177,6 @@ bool SniffTsSegment(const std::shared_ptr<DataSource>& data_source,
   }
 
   return false;
-}
-
-bool UsesFragmentedMp4(const http_live::Playlist& playlist) {
-  return playlist.has_init_segment;
 }
 
 bool LooksLikePacketStart(const uint8_t* data, size_t size, size_t candidate) {
@@ -547,6 +544,7 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
 
       stream->next_segment_sequence = stream->playlist.media_sequence;
       stream->next_segment_start_time_us = 0;
+      stream->fragment_timestamp_offset_us.reset();
 
       int64_t accumulated_us = 0;
       bool stream_found_segment = false;
@@ -795,11 +793,6 @@ status_t HttpLiveSource::RefreshStreamPlaylistLocked(StreamState& stream,
     stream.next_segment_sequence = parsed.media_sequence;
   }
 
-  if (stream.init_segment_cache_key != parsed.init_segment.uri) {
-    stream.init_segment_bytes.clear();
-    stream.fragmented_mp4_tracks.clear();
-  }
-  stream.init_segment_cache_key = parsed.init_segment.uri;
   stream.playlist = std::move(parsed);
 
   if (!stream.playlist.is_live || stream.playlist.target_duration_us <= 0) {
@@ -875,7 +868,7 @@ status_t HttpLiveSource::LoadSegmentLocked(
     StreamState& stream,
     const http_live::MediaPlaylistSegment& segment,
     int64_t segment_start_time_us) {
-  if (UsesFragmentedMp4(stream.playlist)) {
+  if (!segment.init_segment.uri.empty()) {
     return LoadFragmentedSegmentLocked(stream, segment, segment_start_time_us);
   }
 
@@ -899,49 +892,97 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
     StreamState& stream,
     const http_live::MediaPlaylistSegment& segment,
     int64_t segment_start_time_us) {
-  if (stream.playlist.init_segment.uri.empty()) {
-    return media::ERROR_UNSUPPORTED;
+  const auto& init = segment.init_segment;
+  if (stream.init_segment != init) {
+    std::vector<uint8_t> bytes;
+    status_t err = init.byterange_length > 0
+                       ? FetchUrlRangeLocked(init.uri, init.byterange_offset,
+                                             init.byterange_length, bytes)
+                       : FetchUrlLocked(init.uri, bytes);
+    if (err != OK)
+      return err;
+    MemoryDataSource initialization(init.uri, std::move(bytes));
+    isobmff::Movie movie;
+    err = isobmff::ParseInitializationSegment(&initialization, movie);
+    if (err != OK)
+      return err;
+    stream.init_movie = std::move(movie);
+    stream.init_segment = init;
+    stream.fragment_timestamp_offset_us.reset();
   }
 
-  if (stream.init_segment_bytes.empty()) {
-    status_t err = stream.playlist.init_segment.byterange_length > 0
-                       ? FetchUrlRangeLocked(
-                             stream.playlist.init_segment.uri,
-                             static_cast<off64_t>(
-                                 stream.playlist.init_segment.byterange_offset),
-                             stream.playlist.init_segment.byterange_length,
-                             stream.init_segment_bytes)
-                       : FetchUrlLocked(stream.playlist.init_segment.uri,
-                                        stream.init_segment_bytes);
-    if (err != OK) {
-      return err;
-    }
-    err = isobmff::FragmentedMp4Parser::ParseInitSegment(
-        stream.init_segment_bytes, &stream.fragmented_mp4_tracks);
-    if (err != OK) {
-      return err;
-    }
-  }
-
-  std::vector<uint8_t> fragment_bytes;
+  std::vector<uint8_t> bytes;
   status_t err =
       segment.byterange_length > 0
-          ? FetchUrlRangeLocked(segment.uri,
-                                static_cast<off64_t>(segment.byterange_offset),
-                                segment.byterange_length, fragment_bytes)
-          : FetchUrlLocked(segment.uri, fragment_bytes);
-  if (err != OK) {
+          ? FetchUrlRangeLocked(segment.uri, segment.byterange_offset,
+                                segment.byterange_length, bytes)
+          : FetchUrlLocked(segment.uri, bytes);
+  if (err != OK)
     return err;
-  }
 
-  std::vector<std::shared_ptr<media::MediaFrame>> samples;
-  err = isobmff::FragmentedMp4Parser::ParseMediaSegment(
-      fragment_bytes, stream.fragmented_mp4_tracks, &samples);
-  if (err != OK) {
+  MemoryDataSource media_segment(segment.uri, std::move(bytes));
+  auto fragments = stream.init_movie.fragment_defaults;
+  err = isobmff::IndexMediaSegment(&media_segment, fragments);
+  if (err != OK)
     return err;
+
+  struct SegmentTrack {
+    std::shared_ptr<media::MediaMeta> format;
+    std::vector<std::shared_ptr<media::MediaFrame>> frames;
+  };
+  std::vector<SegmentTrack> segment_tracks;
+  int64_t first_dts_us = std::numeric_limits<int64_t>::max();
+  for (const auto& description : stream.init_movie.tracks) {
+    const auto fragment = fragments.find(description.id);
+    if (fragment == fragments.end() || fragment->second.samples.empty())
+      continue;
+    SegmentTrack track{.format = description.meta};
+    const MediaType type = track.format->stream_type();
+    if (type != MediaType::VIDEO && type != MediaType::AUDIO)
+      continue;
+    if (audio_stream_.active() &&
+        ((&stream == &audio_stream_) != (type == MediaType::AUDIO))) {
+      continue;
+    }
+    if (std::ranges::any_of(segment_tracks, [type](const SegmentTrack& item) {
+          return item.format->stream_type() == type;
+        })) {
+      continue;
+    }
+    for (const auto& sample : fragment->second.samples) {
+      std::shared_ptr<media::MediaFrame> frame;
+      err = isobmff::ReadIndexedSample(&media_segment, sample, *track.format,
+                                       frame);
+      if (err != OK)
+        return err;
+      first_dts_us = std::min(first_dts_us, sample.dts_us);
+      track.frames.push_back(std::move(frame));
+    }
+    segment_tracks.push_back(std::move(track));
   }
-  return QueueFragmentedMp4SamplesLocked(
-      stream.fragmented_mp4_tracks, std::move(samples), segment_start_time_us);
+  if (segment_tracks.empty())
+    return media::ERROR_MALFORMED;
+
+  // Keep a common timestamp offset for the rendition until its timeline
+  // changes, preserving the original A/V offset and decode order.
+  if (segment.discontinuity || !stream.fragment_timestamp_offset_us) {
+    stream.fragment_timestamp_offset_us = segment_start_time_us - first_dts_us;
+  }
+  const int64_t offset = *stream.fragment_timestamp_offset_us;
+  for (auto& track : segment_tracks) {
+    const MediaType type = track.format->stream_type();
+    err = EnsureTrackStateLocked(type, track.format);
+    if (err != OK)
+      return err;
+    auto& packets = FindTrackLocked(type)->packet_source;
+    for (auto& frame : track.frames) {
+      auto* meta = frame->meta();
+      meta->SetDts(base::Timestamp::Micros(meta->dts().us() + offset));
+      meta->SetPts(base::Timestamp::Micros(meta->pts().us() + offset));
+      packets->QueueAccessunit(std::move(frame));
+    }
+  }
+  return OK;
 }
 
 status_t HttpLiveSource::LoadTsSegmentLocked(
@@ -1150,38 +1191,6 @@ void HttpLiveSource::NormalizeTsFrameTimestampLocked(
       << " size=" << frame->size();
 }
 
-status_t HttpLiveSource::QueueFragmentedMp4SamplesLocked(
-    const std::vector<isobmff::FragmentedMp4Track>& tracks,
-    std::vector<std::shared_ptr<media::MediaFrame>> samples,
-    int64_t segment_start_time_us) {
-  for (const auto& fragmented_track : tracks) {
-    if (!fragmented_track.format) {
-      continue;
-    }
-    const MediaType media_type = fragmented_track.format->stream_type();
-    if (media_type != MediaType::AUDIO && media_type != MediaType::VIDEO) {
-      continue;
-    }
-    status_t err = EnsureTrackStateLocked(media_type, fragmented_track.format);
-    if (err != OK) {
-      return err;
-    }
-  }
-  for (const auto& sample : samples) {
-    if (!sample) {
-      continue;
-    }
-    TrackState* track = FindTrackLocked(sample->meta()->stream_type());
-    if (!track || !track->packet_source) {
-      return media::ERROR_MALFORMED;
-    }
-    OffsetFrameTimestamp(sample, segment_start_time_us);
-    track->packet_source->QueueAccessunit(sample);
-  }
-  return samples.empty() ? static_cast<status_t>(media::ERROR_UNSUPPORTED)
-                         : static_cast<status_t>(OK);
-}
-
 status_t HttpLiveSource::EnsureTrackStateLocked(
     MediaType media_type,
     const std::shared_ptr<media::MediaMeta>& format) {
@@ -1305,39 +1314,6 @@ void HttpLiveSource::ResetLocked() {
   dequeue_ready_.store(false, std::memory_order_release);
   dequeue_eos_.store(false, std::memory_order_release);
   segment_load_in_progress_.store(false, std::memory_order_release);
-}
-
-void HttpLiveSource::OffsetFrameTimestamp(
-    const std::shared_ptr<media::MediaFrame>& frame,
-    int64_t offset_us) {
-  if (!frame) {
-    return;
-  }
-  if (frame->meta()->stream_type() == MediaType::AUDIO) {
-    auto* info = frame->audio_info();
-    if (info) {
-      if (info->pts.IsFinite()) {
-        info->pts = base::Timestamp::Micros(info->pts.us() + offset_us);
-        frame->meta()->SetPts(info->pts);
-      }
-      if (info->dts.IsFinite()) {
-        info->dts = base::Timestamp::Micros(info->dts.us() + offset_us);
-        frame->meta()->SetDts(info->dts);
-      }
-    }
-  } else if (frame->meta()->stream_type() == MediaType::VIDEO) {
-    auto* info = frame->video_info();
-    if (info) {
-      if (info->pts.IsFinite()) {
-        info->pts = base::Timestamp::Micros(info->pts.us() + offset_us);
-        frame->meta()->SetPts(info->pts);
-      }
-      if (info->dts.IsFinite()) {
-        info->dts = base::Timestamp::Micros(info->dts.us() + offset_us);
-        frame->meta()->SetDts(info->dts);
-      }
-    }
-  }
 }
 
 }  // namespace player

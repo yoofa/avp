@@ -9,6 +9,10 @@
 #include "media/foundation/media_meta.h"
 #include "test/gtest.h"
 
+#if defined(AVE_LINUX) && !defined(AVE_ANDROID)
+#include "base/net/http/curl_http_provider.h"
+#endif
+
 namespace ave::player {
 namespace {
 class VideoCounter : public media::VideoRender {
@@ -224,5 +228,31 @@ TEST_F(RealPlayerIntegrationTest, RapidSeeksRenderLatestTargetAndResume) {
       Wait([&] { return sink->last_pts_us > preview_pts_us + 150000; }));
   EXPECT_EQ(events->error, OK);
 }
+
+#if defined(AVE_LINUX) && !defined(AVE_ANDROID)
+TEST_F(RealPlayerIntegrationTest, HlsPlaysAcrossSegmentsAndSeeksBack) {
+  const char* url = std::getenv("AVP_TEST_HLS_URL");
+  if (!url)
+    GTEST_SKIP() << "Set AVP_TEST_HLS_URL to a local HLS fixture";
+  auto sink = std::make_shared<VideoCounter>();
+  player = Player::Builder()
+               .setHttpProvider(std::make_shared<base::net::CurlHttpProvider>())
+               .build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(sink);
+  player->SetDataSource(url, {});
+  player->Prepare();
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return sink->last_pts_us >= 4'200'000; }));
+  player->SeekTo(2500, SEEK_PREVIOUS_SYNC);
+  ASSERT_TRUE(Wait([&] {
+    return events->seek == 1 && sink->last_pts_us >= 2'000'000 &&
+           sink->last_pts_us < 3'500'000;
+  }));
+  ASSERT_TRUE(Wait([&] { return events->completed == 1; }));
+  EXPECT_GE(sink->last_pts_us, 7'600'000);
+}
+#endif
 }  // namespace
 }  // namespace ave::player

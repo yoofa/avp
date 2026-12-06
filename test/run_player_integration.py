@@ -2,11 +2,14 @@
 """Generate local fixtures and run AVP playback integration tests."""
 
 import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from threading import Thread
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
@@ -40,6 +43,7 @@ def run_host(args, fixtures):
     single = fixtures / "single.mp4"
     multi = fixtures / "multi.mp4"
     seek_mp4 = fixtures / "seek.mp4"
+    seek_fragmented = fixtures / "seek-fragmented.mp4"
     seek_mkv = fixtures / "seek.mkv"
     make_video(single, 2)
     make_video(seek_mp4, 8)
@@ -47,6 +51,12 @@ def run_host(args, fixtures):
            "-filter:v:1", "scale=480:270", "-c:v:1", "libx264",
            "-threads:v:1", "1", multi)
     ffmpeg("-i", seek_mp4, "-c", "copy", seek_mkv)
+    ffmpeg("-i", seek_mp4, "-c", "copy", "-movflags",
+           "+empty_moov+frag_keyframe+default_base_moof", seek_fragmented)
+    for playlist, segment_format in (("fmp4", "fmp4"), ("ts", "mpegts")):
+        ffmpeg("-i", seek_mp4, "-c", "copy", "-f", "hls", "-hls_time", "2",
+               "-hls_playlist_type", "vod", "-hls_segment_type", segment_format,
+               "-hls_flags", "single_file", fixtures / f"{playlist}.m3u8")
 
     env = os.environ.copy()
     env.update(AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
@@ -56,6 +66,22 @@ def run_host(args, fixtures):
     print("\n=== Matroska seek ===", flush=True)
     env["AVP_TEST_SEEK_VIDEO"] = str(seek_mkv)
     run(binary, "--gtest_filter=*SeekLands*:*RapidSeeks*", env=env, timeout=120)
+    print("\n=== Fragmented MP4 seek ===", flush=True)
+    env["AVP_TEST_SEEK_VIDEO"] = str(seek_fragmented)
+    run(binary, "--gtest_filter=*SeekLands*:*RapidSeeks*", env=env, timeout=120)
+
+    handler = partial(SimpleHTTPRequestHandler, directory=fixtures)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for playlist in ("fmp4", "ts"):
+                print(f"\n=== HLS ({playlist}) ===", flush=True)
+                env["AVP_TEST_HLS_URL"] = f"http://127.0.0.1:{server.server_port}/{playlist}.m3u8"
+                run(binary, "--gtest_filter=*HlsPlaysAcrossSegments*", env=env, timeout=60)
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def run_android(args, fixtures):

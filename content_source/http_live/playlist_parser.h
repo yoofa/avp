@@ -33,6 +33,13 @@ struct MediaRendition {
   bool autoselect = false;
 };
 
+struct InitSegmentInfo {
+  std::string uri;
+  int64_t byterange_offset = -1;
+  int64_t byterange_length = -1;
+  bool operator==(const InitSegmentInfo&) const = default;
+};
+
 struct MediaPlaylistSegment {
   std::string uri;
   int64_t duration_us = 0;
@@ -40,12 +47,7 @@ struct MediaPlaylistSegment {
   bool discontinuity = false;
   int64_t byterange_offset = -1;
   int64_t byterange_length = -1;
-};
-
-struct InitSegmentInfo {
-  std::string uri;
-  int64_t byterange_offset = -1;
-  int64_t byterange_length = -1;
+  InitSegmentInfo init_segment;
 };
 
 struct Playlist {
@@ -53,13 +55,11 @@ struct Playlist {
   bool is_live = false;
   bool is_event = false;
   bool end_list = false;
-  bool has_init_segment = false;
   bool is_encrypted = false;
   int64_t target_duration_us = -1;
   int64_t duration_us = -1;
   int32_t media_sequence = 0;
 
-  InitSegmentInfo init_segment;
   std::vector<VariantPlaylistItem> variants;
   std::vector<MediaRendition> audio_renditions;
   std::vector<MediaPlaylistSegment> segments;

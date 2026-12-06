@@ -19,7 +19,7 @@
 #include "media/foundation/media_source.h"
 
 #include "../api/demuxer/demuxer.h"
-#include "isobmff/sample_table.h"
+#include "isobmff/movie_parser.h"
 
 namespace ave {
 namespace player {
@@ -53,40 +53,12 @@ class Mp4Demuxer : public Demuxer {
   friend struct Mp4Source;
 
   struct Track {
-    std::shared_ptr<MediaMeta> meta;
-    std::unique_ptr<isobmff::SampleTable> sample_table;
-    uint32_t timescale = 0;
-    int64_t duration_us = 0;
-    uint32_t current_sample = 0;  // read cursor
-    media::MediaType media_type = media::MediaType::UNKNOWN;
+    isobmff::MovieTrack movie;
+    std::vector<isobmff::SampleInfo> fragment_samples;
+    size_t current_sample = 0;
   };
 
-  struct TrakParseContext {
-    Track track;
-    bool has_mdhd = false;
-    bool has_hdlr = false;
-    bool has_stbl = false;
-  };
-
-  // Box parsing
-  status_t ParseBoxes(off64_t offset, off64_t end_offset, int depth);
-  status_t ParseMoov(off64_t offset, off64_t size);
-  status_t ParseTrak(off64_t offset, off64_t size);
-  status_t ParseMdiaBox(off64_t offset, off64_t size, TrakParseContext* ctx);
-  status_t ParseMdhd(off64_t offset, off64_t size, Track* track);
-  status_t ParseHdlr(off64_t offset, off64_t size, Track* track);
-  status_t ParseStbl(off64_t offset, off64_t size, Track* track);
-  status_t ParseStsd(off64_t offset, off64_t size, Track* track);
-
-  // Sample description parsing
-  status_t ParseVideoSampleEntry(off64_t offset,
-                                 off64_t size,
-                                 uint32_t type,
-                                 Track* track);
-  status_t ParseAudioSampleEntry(off64_t offset,
-                                 off64_t size,
-                                 uint32_t type,
-                                 Track* track);
+  status_t ParseBoxes(off64_t file_size);
 
   // Read a sample for a track
   status_t ReadSample(size_t track_index,

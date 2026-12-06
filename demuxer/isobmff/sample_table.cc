@@ -27,6 +27,17 @@ SampleTable::SampleTable(DataSourceBase* source) : source_(source) {}
 
 SampleTable::~SampleTable() = default;
 
+uint64_t SampleTable::DecodeDurationTicks() const {
+  uint64_t duration = 0;
+  for (const auto& entry : stts_entries_) {
+    const uint64_t span = uint64_t{entry.sample_count} * entry.sample_delta;
+    if (span > UINT64_MAX - duration)
+      return UINT64_MAX;
+    duration += span;
+  }
+  return duration;
+}
+
 // ---------- stts (time-to-sample) ----------
 
 status_t SampleTable::SetTimeToSampleParams(off64_t data_offset,

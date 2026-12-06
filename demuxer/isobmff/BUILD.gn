@@ -7,12 +7,20 @@ ave_library("isobmff") {
     "box_types.h",
     "fragmented_mp4_parser.cc",
     "fragmented_mp4_parser.h",
+    "movie_parser.cc",
+    "movie_parser.h",
     "sample_table.cc",
     "sample_table.h",
   ]
   deps = [
     "//base:logging",
     "//base:utils",
+    "//media/audio:audio_channel_layout",
+    "//media/codec:codec_id",
+    "//media/foundation:aac_util",
+    "//media/foundation:esds",
+    "//media/foundation:media_frame",
     "//media/foundation:media_meta",
+    "//media/foundation:media_mimes",
   ]
 }
