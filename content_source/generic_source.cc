@@ -34,7 +34,8 @@ using ave::media::Looper;
 using ave::media::MediaSource;
 using ave::media::ReplyToken;
 
-GenericSource::GenericSource(std::shared_ptr<DemuxerFactory> demuxer_factory)
+GenericSource::GenericSource(
+    std::shared_ptr<media::DemuxerFactory> demuxer_factory)
     : fd_(-1),
       offset_(-1),
       length_(-1),

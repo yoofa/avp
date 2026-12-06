@@ -51,7 +51,7 @@ std::shared_ptr<MediaMeta> CopyTrackMetadata(
 }  // namespace
 
 AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
-                   std::shared_ptr<DemuxerFactory> demuxer_factory,
+                   std::shared_ptr<media::DemuxerFactory> demuxer_factory,
                    std::shared_ptr<CodecFactory> codec_factory,
                    std::shared_ptr<AudioDevice> audio_device,
                    bool sync_enabled,

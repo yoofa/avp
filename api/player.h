@@ -17,11 +17,11 @@
 #include "media/audio/audio_device.h"
 #include "media/codec/codec_factory.h"
 #include "media/foundation/media_meta.h"
+#include "media/modules/demuxer/demuxer_factory.h"
 #include "media/video/video_render.h"
 
 #include "content_source/content_source.h"
 #include "content_source/content_source_factory.h"
-#include "demuxer/demuxer_factory.h"
 #include "player_interface.h"
 
 namespace ave {
@@ -79,7 +79,7 @@ class Player {
      * @param demuxer_factory The demuxer factory to set.
      */
     Builder& setDemuxerFactory(
-        std::shared_ptr<DemuxerFactory> demuxer_factory) {
+        std::shared_ptr<media::DemuxerFactory> demuxer_factory) {
       demuxer_factory_ = std::move(demuxer_factory);
       return *this;
     }
@@ -155,7 +155,7 @@ class Player {
 
    private:
     std::shared_ptr<ContentSourceFactory> content_source_factory_;
-    std::shared_ptr<DemuxerFactory> demuxer_factory_;
+    std::shared_ptr<media::DemuxerFactory> demuxer_factory_;
     std::shared_ptr<ave::media::CodecFactory> codec_factory_;
     std::shared_ptr<ave::media::AudioDevice> audio_device_;
     std::shared_ptr<HTTPProvider> http_provider_;

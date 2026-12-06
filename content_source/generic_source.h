@@ -19,15 +19,16 @@
 #include "media/foundation/media_frame.h"
 #include "media/foundation/media_source.h"
 #include "media/foundation/message.h"
+#include "media/modules/demuxer/demuxer.h"
+#include "media/modules/demuxer/demuxer_factory.h"
 
 #include "../api/content_source/content_source.h"
-#include "../api/demuxer/demuxer.h"
-#include "../api/demuxer/demuxer_factory.h"
 #include "../core/packet_source.h"
 
 namespace ave {
 namespace player {
 
+using ave::base::DataSource;
 using ave::media::Buffer;
 using ave::media::Handler;
 using ave::media::MediaFrame;
@@ -37,7 +38,8 @@ using ave::media::Message;
 
 class GenericSource : public Handler, public ContentSource {
  public:
-  explicit GenericSource(std::shared_ptr<DemuxerFactory> demuxer_factory);
+  explicit GenericSource(
+      std::shared_ptr<media::DemuxerFactory> demuxer_factory);
   ~GenericSource() override;
 
   status_t SetDataSource(const char* url /*, http_downloader*/);
@@ -127,8 +129,8 @@ class GenericSource : public Handler, public ContentSource {
   int64_t duration_us_ GUARDED_BY(lock_);
   int64_t bitrate_ GUARDED_BY(lock_);
 
-  std::shared_ptr<DemuxerFactory> demuxer_factory_;
-  std::shared_ptr<Demuxer> demuxer_;
+  std::shared_ptr<media::DemuxerFactory> demuxer_factory_;
+  std::shared_ptr<media::Demuxer> demuxer_;
 
   std::vector<std::shared_ptr<MediaSource>> sources_ GUARDED_BY(lock_);
   // selected track indices

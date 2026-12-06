@@ -9,6 +9,7 @@
 #define DEFAULT_CONTENT_SOURCE_FACTORY_H
 
 #include "base/net/http/http_provider.h"
+#include "media/modules/demuxer/demuxer_factory.h"
 
 #include "../../api/content_source/content_source_factory.h"
 
@@ -18,14 +19,12 @@ namespace player {
 using ave::base::DataSource;
 using ave::base::net::HTTPProvider;
 
-class DemuxerFactory;
-
 // A concrete factory that produces GenericSource-backed ContentSource
 // and injects a DemuxerFactory so GenericSource can demux input.
 class DefaultContentSourceFactory : public ContentSourceFactory {
  public:
   explicit DefaultContentSourceFactory(
-      std::shared_ptr<DemuxerFactory> demuxer_factory,
+      std::shared_ptr<media::DemuxerFactory> demuxer_factory,
       std::shared_ptr<HTTPProvider> http_provider = nullptr)
       : demuxer_factory_(std::move(demuxer_factory)),
         http_provider_(std::move(http_provider)) {}
@@ -43,7 +42,7 @@ class DefaultContentSourceFactory : public ContentSourceFactory {
       std::shared_ptr<DataSource> data_source) override;
 
  private:
-  std::shared_ptr<DemuxerFactory> demuxer_factory_;
+  std::shared_ptr<media::DemuxerFactory> demuxer_factory_;
   std::shared_ptr<HTTPProvider> http_provider_;
 };
 

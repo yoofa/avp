@@ -3,7 +3,6 @@ import("//base/build/ave.gni")
 group("api") {
   deps = [
     ":default_content_source_factory",
-    ":default_demuxer_factory",
     ":player_interface",
   ]
 }
@@ -22,7 +21,6 @@ ave_library("default_content_source_factory") {
   ]
   deps = [
     ":api_content_source",
-    ":api_demuxer",
     "../content_source:generic_content_source",
     "../content_source:http_live_content_source",
     "../content_source:rtsp_content_source",
@@ -30,24 +28,7 @@ ave_library("default_content_source_factory") {
     "//base/data_source:http_source",
     "//base/net:http_api",
   ]
-}
-
-ave_source_set("api_demuxer") {
-  sources = [
-    "demuxer/demuxer.h",
-    "demuxer/demuxer_factory.h",
-  ]
-}
-
-ave_library("default_demuxer_factory") {
-  sources = [
-    "demuxer/default_demuxer_factory.cc",
-    "demuxer/default_demuxer_factory.h",
-  ]
-  deps = [
-    ":api_demuxer",
-    "//base:logging",
-  ]
+  public_deps = [ "//media/modules/demuxer:demuxer_interface" ]
 }
 
 ave_library("player_interface") {
@@ -58,7 +39,7 @@ ave_library("player_interface") {
   ]
   deps = [
     ":api_content_source",
-    ":api_demuxer",
     "//media/foundation:media_meta",
   ]
+  public_deps = [ "//media/modules/demuxer:demuxer_interface" ]
 }

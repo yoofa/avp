@@ -46,7 +46,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
  public:
   explicit AvPlayer(
       std::shared_ptr<ContentSourceFactory> content_source_factory,
-      std::shared_ptr<DemuxerFactory> demuxer_factory,
+      std::shared_ptr<media::DemuxerFactory> demuxer_factory,
       std::shared_ptr<CodecFactory> codec_factory,
       std::shared_ptr<AudioDevice> audio_device,
       bool sync_enabled,
@@ -220,7 +220,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   QueryMetadata query_metadata_;
   std::unique_ptr<base::TaskRunnerFactory> task_runner_factory_;
   std::shared_ptr<ContentSourceFactory> content_source_factory_;
-  std::shared_ptr<DemuxerFactory> demuxer_factory_;
+  std::shared_ptr<media::DemuxerFactory> demuxer_factory_;
   std::shared_ptr<CodecFactory> codec_factory_;
   std::shared_ptr<AudioDevice> audio_device_;
   std::shared_ptr<Looper> player_looper_;

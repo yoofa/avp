@@ -18,7 +18,6 @@
 #include "../../content_source/http_live/http_live_source.h"
 #include "../../content_source/http_live/playlist_parser.h"
 #include "../../content_source/rtsp/rtsp_source.h"
-#include "../demuxer/demuxer_factory.h"
 
 namespace ave {
 namespace player {
