@@ -108,26 +108,29 @@ AvpPlayerJni::~AvpPlayerJni() {
   native_window_render_.reset();
 }
 
-void AvpPlayerJni::SetDataSource(JNIEnv* env, const std::string& path) {
-  if (!player_)
+void AvpPlayerJni::SetDataSource(JNIEnv* /*env*/, const std::string& path) {
+  if (!player_) {
     return;
+  }
   std::unordered_map<std::string, std::string> headers;
   player_->SetDataSource(path.c_str(), headers);
 }
 
-void AvpPlayerJni::SetDataSourceFd(JNIEnv* env,
+void AvpPlayerJni::SetDataSourceFd(JNIEnv* /*env*/,
                                    jint fd,
                                    jlong offset,
                                    jlong length) {
-  if (!player_)
+  if (!player_) {
     return;
+  }
   player_->SetDataSource(fd, offset, length);
 }
 
-void AvpPlayerJni::SetVideoRenderer(JNIEnv* env, jboolean has_renderer) {
+void AvpPlayerJni::SetVideoRenderer(JNIEnv* /*env*/, jboolean has_renderer) {
   has_video_renderer_ = has_renderer;
-  if (!player_)
+  if (!player_) {
     return;
+  }
   if (has_renderer) {
     player_->SetVideoRender(
         std::shared_ptr<media::VideoRender>(this, [](auto*) {}));
@@ -155,8 +158,9 @@ void AvpPlayerJni::SetSurface(JNIEnv* env,
     }
   }
 
-  if (!player_)
+  if (!player_) {
     return;
+  }
 
   if (native_window_render_) {
     player_->SetVideoRender(native_window_render_);
@@ -167,14 +171,15 @@ void AvpPlayerJni::SetSurface(JNIEnv* env,
   }
 }
 
-void AvpPlayerJni::Prepare(JNIEnv* env) {
+void AvpPlayerJni::Prepare(JNIEnv* /*env*/) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Prepare called";
-  if (!player_)
+  if (!player_) {
     return;
+  }
   player_->Prepare();
 }
 
-void AvpPlayerJni::Start(JNIEnv* env) {
+void AvpPlayerJni::Start(JNIEnv* /*env*/) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Start called";
   if (!player_) {
     AVE_LOG(LS_ERROR) << "AvpPlayerJni::Start: player_ is null!";
@@ -184,37 +189,42 @@ void AvpPlayerJni::Start(JNIEnv* env) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Start: player_->Start() returned";
 }
 
-void AvpPlayerJni::Pause(JNIEnv* env) {
-  if (!player_)
+void AvpPlayerJni::Pause(JNIEnv* /*env*/) {
+  if (!player_) {
     return;
+  }
   player_->Pause();
 }
 
-void AvpPlayerJni::Resume(JNIEnv* env) {
-  if (!player_)
+void AvpPlayerJni::Resume(JNIEnv* /*env*/) {
+  if (!player_) {
     return;
+  }
   player_->Resume();
 }
 
-void AvpPlayerJni::Stop(JNIEnv* env) {
-  if (!player_)
+void AvpPlayerJni::Stop(JNIEnv* /*env*/) {
+  if (!player_) {
     return;
+  }
   player_->Stop();
 }
 
-void AvpPlayerJni::SeekTo(JNIEnv* env, jint msec, player::SeekMode mode) {
-  if (!player_)
+void AvpPlayerJni::SeekTo(JNIEnv* /*env*/, jint msec, player::SeekMode mode) {
+  if (!player_) {
     return;
+  }
   player_->SeekTo(msec, mode);
 }
 
-void AvpPlayerJni::Reset(JNIEnv* env) {
-  if (!player_)
+void AvpPlayerJni::Reset(JNIEnv* /*env*/) {
+  if (!player_) {
     return;
+  }
   player_->Reset();
 }
 
-void AvpPlayerJni::Release(JNIEnv* env) {
+void AvpPlayerJni::Release(JNIEnv* /*env*/) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::Release: begin";
   if (player_) {
     // 1. Synchronously stop: renders halted, decoders shut down.
@@ -234,9 +244,10 @@ void AvpPlayerJni::Release(JNIEnv* env) {
   AVE_LOG(LS_INFO) << "AvpPlayerJni::Release: complete";
 }
 
-jint AvpPlayerJni::GetDuration(JNIEnv* env) {
-  if (!player_)
+jint AvpPlayerJni::GetDuration(JNIEnv* /*env*/) {
+  if (!player_) {
     return -1;
+  }
   int msec = 0;
   if (player_->GetDuration(&msec) != ave::OK) {
     return -1;
@@ -244,67 +255,77 @@ jint AvpPlayerJni::GetDuration(JNIEnv* env) {
   return msec;
 }
 
-jint AvpPlayerJni::GetCurrentPosition(JNIEnv* env) {
-  if (!player_)
+jint AvpPlayerJni::GetCurrentPosition(JNIEnv* /*env*/) {
+  if (!player_) {
     return 0;
+  }
   int msec = 0;
   player_->GetCurrentPosition(&msec);
   return msec;
 }
 
-jboolean AvpPlayerJni::IsPlaying(JNIEnv* env) {
-  if (!player_)
+jboolean AvpPlayerJni::IsPlaying(JNIEnv* /*env*/) {
+  if (!player_) {
     return false;
+  }
   return player_->IsPlaying();
 }
 
-jint AvpPlayerJni::GetVideoWidth(JNIEnv* env) {
-  if (!player_)
+jint AvpPlayerJni::GetVideoWidth(JNIEnv* /*env*/) {
+  if (!player_) {
     return 0;
+  }
   return player_->GetVideoWidth();
 }
 
-jint AvpPlayerJni::GetVideoHeight(JNIEnv* env) {
-  if (!player_)
+jint AvpPlayerJni::GetVideoHeight(JNIEnv* /*env*/) {
+  if (!player_) {
     return 0;
+  }
   return player_->GetVideoHeight();
 }
 
-void AvpPlayerJni::SetPlaybackRate(JNIEnv* env, jfloat rate) {
-  if (!player_)
+void AvpPlayerJni::SetPlaybackRate(JNIEnv* /*env*/, jfloat rate) {
+  if (!player_) {
     return;
+  }
   player_->SetPlaybackRate(rate);
 }
 
-jfloat AvpPlayerJni::GetPlaybackRate(JNIEnv* env) {
-  if (!player_)
+jfloat AvpPlayerJni::GetPlaybackRate(JNIEnv* /*env*/) {
+  if (!player_) {
     return 1.0f;
+  }
   return player_->GetPlaybackRate();
 }
 
-void AvpPlayerJni::SetVolume(JNIEnv* env,
+void AvpPlayerJni::SetVolume(JNIEnv* /*env*/,
                              jfloat left_volume,
                              jfloat right_volume) {
-  if (!player_)
+  if (!player_) {
     return;
+  }
   player_->SetVolume(left_volume, right_volume);
 }
 
-jint AvpPlayerJni::GetTrackCount(JNIEnv* env) {
-  if (!player_)
+jint AvpPlayerJni::GetTrackCount(JNIEnv* /*env*/) {
+  if (!player_) {
     return 0;
+  }
   return static_cast<jint>(player_->GetTrackCount());
 }
 
 jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
                                                                  jint index) {
-  if (!player_)
-    return jni_zero::ScopedJavaLocalRef<jobject>();
+  if (!player_) {
+    return {};
+  }
 
   bool selected = false;
   auto meta = player_->GetTrackInfo(static_cast<size_t>(index), &selected);
-  if (!meta)
-    return jni_zero::ScopedJavaLocalRef<jobject>();
+  if (!meta) {
+    return {};
+  }
 
   int track_type = MediaTypeToTrackType(meta->stream_type());
   auto j_track_info = Java_TrackInfo_Constructor(env, track_type, index);
@@ -319,16 +340,18 @@ jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
       Java_TrackInfo_setVideoSize(env, j_track_info, meta->width(),
                                   meta->height());
     } else if (meta->stream_type() == media::MediaType::AUDIO) {
-      Java_TrackInfo_setAudioSampleRate(env, j_track_info, meta->sample_rate());
+      Java_TrackInfo_setAudioSampleRate(env, j_track_info,
+                                        static_cast<jint>(meta->sample_rate()));
     }
   }
 
   return j_track_info;
 }
 
-jint AvpPlayerJni::SelectTrack(JNIEnv* env, jint index, jboolean select) {
-  if (!player_)
+jint AvpPlayerJni::SelectTrack(JNIEnv* /*env*/, jint index, jboolean select) {
+  if (!player_) {
     return INVALID_OPERATION;
+  }
   return player_->SelectTrack(static_cast<size_t>(index), select);
 }
 
@@ -387,12 +410,14 @@ void AvpPlayerJni::OnInfo(int what, int extra) {
 void AvpPlayerJni::OnFrame(const std::shared_ptr<media::MediaFrame>& frame) {
   // This path is only reached when SetVideoRenderer() sets AvpPlayerJni as
   // the video render (no surface). Delegate to Java via VideoRenderer callback.
-  if (!frame || !has_video_renderer_)
+  if (!frame || !has_video_renderer_) {
     return;
+  }
 
   auto* vinfo = frame->video_info();
-  if (!vinfo || !frame->data())
+  if (!vinfo || !frame->data()) {
     return;
+  }
 
   JNIEnv* env = AttachCurrentThreadIfNeeded();
   int width = vinfo->width;
@@ -411,18 +436,17 @@ void AvpPlayerJni::OnFrame(const std::shared_ptr<media::MediaFrame>& frame) {
 // Called by jni_zero auto-generated JNI_AvpPlayer_Init dispatch
 static jlong JNI_AvpPlayer_Init(
     JNIEnv* env,
-    const jni_zero::JavaRef<jobject>& j_caller,
-    const jni_zero::JavaRef<jobject>& j_audio_device,
-    const jni_zero::JavaRef<jobject>& j_http_provider,
-    jboolean sync_enabled,
-    player::AudioPassthroughPolicy audio_passthrough_policy,
-    jboolean audio_only,
-    player::TunnelPlaybackConfig tunnel_playback_config,
-    jint audio_session_id) {
-  auto* player =
-      new AvpPlayerJni(env, j_caller, j_audio_device, j_http_provider,
-                       sync_enabled, audio_passthrough_policy, audio_only,
-                       tunnel_playback_config, audio_session_id);
+    const jni_zero::JavaRef<jobject>& caller,
+    const jni_zero::JavaRef<jobject>& audioDevice,
+    const jni_zero::JavaRef<jobject>& httpProvider,
+    jboolean syncEnabled,
+    player::AudioPassthroughPolicy audioPassthroughPolicy,
+    jboolean audioOnly,
+    player::TunnelPlaybackConfig tunnelPlaybackConfig,
+    jint audioSessionId) {
+  auto* player = new AvpPlayerJni(
+      env, caller, audioDevice, httpProvider, syncEnabled,
+      audioPassthroughPolicy, audioOnly, tunnelPlaybackConfig, audioSessionId);
   return reinterpret_cast<jlong>(player);
 }
 

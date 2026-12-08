@@ -64,8 +64,11 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
       codec_factory_(std::move(codec_factory)),
       audio_device_(std::move(audio_device)),
       player_looper_(std::make_shared<Looper>()),
-      fsm_({[this](lifecycle::Action action) { transition_action_ = action; },
-            [this] { return source_ != nullptr; }}),
+      fsm_({.act =
+                [this](lifecycle::Action action) {
+                  transition_action_ = action;
+                },
+            .has_source = [this] { return source_ != nullptr; }}),
       pending_start_with_prepare_async_(false),
       paused_for_buffering_(false),
       tunnel_playback_config_(tunnel_playback_config),
@@ -128,7 +131,8 @@ void AvPlayer::RefreshQueryMetadata() {
       const auto track = source_->GetTrackInfo(index);
       const bool selected =
           track && track == source_->GetTrackInfo(track->stream_type());
-      metadata.tracks.push_back({CopyTrackMetadata(track), selected});
+      metadata.tracks.push_back(
+          {.info = CopyTrackMetadata(track), .selected = selected});
     }
   }
   std::scoped_lock lock(snapshot_mutex_);
@@ -498,14 +502,16 @@ status_t AvPlayer::InstantiateDecoder(bool audio,
         audio_session_id_);
     if (tunnel_audio) {
       if ((tunnel_audio->format & media::AUDIO_FORMAT_MAIN_MASK) !=
-          media::AUDIO_FORMAT_PCM)
+          media::AUDIO_FORMAT_PCM) {
         decoder_type = AVPDecoderFactory::DECODER_PASSTHROUGH;
+      }
       auto failure =
           std::make_shared<Message>(kWhatFailure, shared_from_this());
       failure->setInt64("session", session_);
       const auto err = audio_render_->OpenAudioSink(*tunnel_audio, failure);
-      if (err != OK)
+      if (err != OK) {
         return err;
+      }
     } else if (passthrough_policy_ != AudioPassthroughPolicy::ALWAYS_PCM) {
       const auto config = AVPAudioRender::ConvertToAudioConfig(*format);
       decoder_type = AVPDecoderFactory::DetermineDecoderType(
@@ -600,9 +606,10 @@ status_t AvPlayer::InstantiateDecoder(bool audio,
 }
 
 bool AvPlayer::AllowsPassthrough(media::audio_format_t encoding) const {
-  if (passthrough_policy_ == AudioPassthroughPolicy::PREFER_PASSTHROUGH)
+  if (passthrough_policy_ == AudioPassthroughPolicy::PREFER_PASSTHROUGH) {
     return (encoding & media::AUDIO_FORMAT_MAIN_MASK) !=
            media::AUDIO_FORMAT_PCM;
+  }
   return passthrough_policy_ == AudioPassthroughPolicy::AUTO &&
          (encoding == media::AUDIO_FORMAT_AC3 ||
           encoding == media::AUDIO_FORMAT_E_AC3 ||
@@ -631,15 +638,17 @@ std::optional<media::AudioConfig> AvPlayer::GetTunnelAudioConfig() const {
   video_config.video_render = video_render_sink_;
   video_config.tunnel_audio_session_id = audio_session_id_;
   if (!codec_factory_ ||
-      (!force && !codec_factory_->SupportsTunnel(video_config)))
+      (!force && !codec_factory_->SupportsTunnel(video_config))) {
     return std::nullopt;
+  }
 
   auto compressed = AVPAudioRender::ConvertToAudioConfig(*audio);
   if (AllowsPassthrough(compressed.format)) {
     compressed.hw_av_sync = true;
     compressed.audio_session_id = audio_session_id_;
-    if (force || audio_device_->IsFormatSupported(compressed))
+    if (force || audio_device_->IsFormatSupported(compressed)) {
       return compressed;
+    }
   }
 
   const auto layout = audio->channel_layout();
@@ -659,8 +668,9 @@ std::optional<media::AudioConfig> AvPlayer::GetTunnelAudioConfig() const {
       .hw_av_sync = true,
       .audio_session_id = audio_session_id_,
   };
-  if (!force && !audio_device_->IsFormatSupported(audio_config))
+  if (!force && !audio_device_->IsFormatSupported(audio_config)) {
     return std::nullopt;
+  }
   return audio_config;
 }
 
@@ -1301,10 +1311,12 @@ void AvPlayer::CompleteSeek(status_t error) {
   sync_controller_->SetClockType(audio_decoder_
                                      ? IAVSyncController::ClockType::kAudio
                                      : IAVSyncController::ClockType::kSystem);
-  if (audio_render_)
+  if (audio_render_) {
     audio_render_->StartPaused();
-  if (video_render_)
+  }
+  if (video_render_) {
     video_render_->StartPaused();
+  }
   if (video_render_) {
     video_render_->LogNextSeekFrame(seek_generation_);
   }

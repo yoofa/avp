@@ -84,15 +84,17 @@ class MockAudioTrack : public media::AudioTrack {
   ssize_t Write(const void* buffer,
                 size_t size,
                 bool /*blocking*/,
-                std::optional<int64_t> pts_ns = std::nullopt) override {
-    if (pts_ns)
+                std::optional<int64_t> pts_ns) override {
+    if (pts_ns) {
       written_pts_ns_.push_back(*pts_ns);
+    }
     if (!ready_) {
       return -1;
     }
 
-    if (before_write_)
+    if (before_write_) {
       before_write_();
+    }
     if (flush_count_ > 0 && require_start_after_flush_ && !started_) {
       return 0;
     }
@@ -146,7 +148,9 @@ class MockAudioTrack : public media::AudioTrack {
   void SetPosition(int64_t position,
                    media::AudioTimestampQuality quality =
                        media::AudioTimestampQuality::ESTIMATED) {
-    timestamp_ = {position, base::TimeMicros() * 1000, quality};
+    timestamp_ = {.framePosition = position,
+                  .timeNs = base::TimeMicros() * 1000,
+                  .quality = quality};
   }
   void SetFramesWritten(uint32_t frames_written) {
     frames_written_ = frames_written;
@@ -225,9 +229,7 @@ class MockAVSyncController : public IAVSyncController {
     update_count_++;
   }
 
-  int64_t GetMasterClock(int64_t = 0) const override {
-    return current_time_us_;
-  }
+  int64_t GetMasterClock(int64_t) const override { return current_time_us_; }
   void SetPlaybackRate(float rate) override { playback_rate_ = rate; }
   float GetPlaybackRate() const override { return playback_rate_; }
   void SetClockType(ClockType type) override { clock_type_ = type; }

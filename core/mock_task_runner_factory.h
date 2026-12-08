@@ -39,8 +39,7 @@ class MockTaskRunnerBase : public base::TaskRunnerBase {
         : due_time_us(time), task(std::move(t)) {}
 
     // Copy constructor (for priority_queue)
-    ScheduledTask(const ScheduledTask& other)
-        : due_time_us(other.due_time_us), task(other.task) {}
+    ScheduledTask(const ScheduledTask&) = default;
 
     // Copy assignment operator (for priority_queue)
     ScheduledTask& operator=(const ScheduledTask& other) {
@@ -78,24 +77,24 @@ class MockTaskRunnerBase : public base::TaskRunnerBase {
     // Just clean up any resources if needed
   }
 
-  bool IsCurrent() const {
+  static bool IsCurrent() {
     // In test environment, always return true to avoid DCHECK failures
     return true;
   }
 
   void PostTask(std::unique_ptr<base::Task> task) override {
-    scheduled_tasks_.push({now_us_, std::move(task)});
+    scheduled_tasks_.emplace(now_us_, std::move(task));
   }
 
   void PostDelayedTask(std::unique_ptr<base::Task> task,
                        uint64_t time_us) override {
-    scheduled_tasks_.push({now_us_ + time_us, std::move(task)});
+    scheduled_tasks_.emplace(now_us_ + time_us, std::move(task));
   }
 
   void PostDelayedTaskAndWait(std::unique_ptr<base::Task> task,
                               uint64_t time_us,
                               bool /*wait*/) override {
-    scheduled_tasks_.push({now_us_ + time_us, std::move(task)});
+    scheduled_tasks_.emplace(now_us_ + time_us, std::move(task));
   }
 
   // Advance virtual time only
@@ -120,7 +119,7 @@ class MockTaskRunnerBase : public base::TaskRunnerBase {
     }
 
     // Execute tasks in a separate thread
-    base::CountDownLatch latch(tasks_to_run.size());
+    base::CountDownLatch latch(static_cast<int>(tasks_to_run.size()));
     std::thread([&tasks_to_run, &latch]() {
       for (auto& task : tasks_to_run) {
         if (task) {
@@ -145,9 +144,7 @@ class MockTaskRunnerBase : public base::TaskRunnerBase {
 
  private:
   uint64_t now_us_;
-  std::priority_queue<ScheduledTask,
-                      std::vector<ScheduledTask>,
-                      std::greater<ScheduledTask>>
+  std::priority_queue<ScheduledTask, std::vector<ScheduledTask>, std::greater<>>
       scheduled_tasks_;
 };
 

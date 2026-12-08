@@ -78,7 +78,8 @@ class IAVSyncController {
    * @brief Get the current master clock time (media time in microseconds).
    * @param unanchored_us Value to return until output establishes the clock.
    */
-  virtual int64_t GetMasterClock(int64_t unanchored_us = 0) const = 0;
+  int64_t GetMasterClock() const { return GetMasterClock(0); }
+  virtual int64_t GetMasterClock(int64_t unanchored_us) const = 0;
 
   virtual void OnVideoFrameRendered(int64_t /* pts_us */, bool /* preview */) {}
 

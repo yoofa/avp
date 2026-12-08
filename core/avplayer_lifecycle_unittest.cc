@@ -2,6 +2,7 @@
 #include "avplayer.h"
 #include "base/buffer.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -124,7 +125,6 @@ class ControlledSource : public ContentSource {
       seeks{0};
   std::atomic<int64_t> position{0};
   Gate prepare, stop, seek;
-
 };
 
 class NullAudioDevice : public media::AudioDevice {
@@ -232,8 +232,9 @@ class ControlledPlayer : public AvPlayer {
       decoder->configure.Close();
     }
     std::scoped_lock lock(mutex_);
-    if (!audio)
+    if (!audio) {
       audio_at_video_creation_ = audio_ != nullptr;
+    }
     (audio ? audio_ : video_) = decoder;
     return decoder;
   }
@@ -373,6 +374,8 @@ TEST_P(PlayerTunnelTest, SelectedTunnelAudioOpenFailureIsTerminal) {
                 : media::AUDIO_FORMAT_PCM_16_BIT);
 }
 
+// GoogleTest expands this macro using std::tuple_size<T>::value.
+// NOLINTNEXTLINE(modernize-type-traits)
 INSTANTIATE_TEST_SUITE_P(
     AudioPolicy,
     PlayerTunnelTest,
@@ -391,8 +394,9 @@ TEST_F(PlayerLifecycleTest, CreatesAudioDecoderBeforeVideoDecoder) {
 }
 
 TEST_F(PlayerLifecycleTest, QueriesUseIndependentMetadataWithoutCallingSource) {
-  const uint8_t private_data[] = {1, 2, 3};
-  source->track_metadata->SetPrivateData(sizeof(private_data), private_data);
+  const std::array<uint8_t, 3> private_data = {1, 2, 3};
+  source->track_metadata->SetPrivateData(private_data.size(),
+                                         private_data.data());
   int duration = 0;
   EXPECT_EQ(player->GetDuration(&duration), INVALID_OPERATION);
   EXPECT_EQ(player->GetTrackCount(), 0U);
@@ -965,8 +969,8 @@ TEST_F(PlayerLifecycleTest, ListenerCanSubmitCommandsButCannotJoinItself) {
 
 TEST(PlayerStateMachineTest, MissingSourceAndCompletionRules) {
   int actions = 0;
-  PlayerStateMachine machine(
-      {[&](lifecycle::Action) { ++actions; }, [] { return false; }});
+  PlayerStateMachine machine({.act = [&](lifecycle::Action) { ++actions; },
+                              .has_source = [] { return false; }});
   EXPECT_FALSE(machine.Process(lifecycle::Event::kPrepare));
   EXPECT_FALSE(machine.Process(lifecycle::Event::kStart));
   EXPECT_EQ(machine.Current(), PlayerState::kIdle);

@@ -48,10 +48,14 @@ struct State {};
 template <Event E>
 struct Input {};
 template <Action A>
+// Boost.SML's action adapter instantiates a C-style cast at this boundary.
+// NOLINTNEXTLINE(google-readability-casting,modernize-avoid-c-style-cast)
 inline constexpr auto Run = [](Context& c) { c.act(A); };
 struct Definition {
   auto operator()() const {
-    using namespace boost::sml;
+    using boost::sml::event;
+    using boost::sml::make_transition_table;
+    using boost::sml::state;
     constexpr auto idle = state<State<PlayerState::kIdle>>;
     constexpr auto preparing = state<State<PlayerState::kPreparing>>;
     constexpr auto prepared = state<State<PlayerState::kPrepared>>;

@@ -148,10 +148,12 @@ void AVPAudioRender::CloseAudioSink() {
 
 bool AVPAudioRender::IsAudioSinkReady(media::AudioConfig* config) const {
   std::scoped_lock lock(mutex_);
-  if (!audio_sink_ready_ || !audio_track_ || !audio_track_->ready())
+  if (!audio_sink_ready_ || !audio_track_ || !audio_track_->ready()) {
     return false;
-  if (config)
+  }
+  if (config) {
     *config = current_audio_config_;
+  }
   return true;
 }
 
@@ -243,8 +245,9 @@ void AVPAudioRender::Resume() {
     const status_t result = audio_track_->Start();
     AVE_LOG_IF(LS_ERROR, result != OK)
         << "Failed to resume audio track, error: " << result;
-    if (result != OK)
+    if (result != OK) {
       ReportTunnelAudioError(result);
+    }
   }
   ResumeLocked();
   MaybeScheduleCompressedPositionPollLocked();
@@ -277,8 +280,9 @@ void AVPAudioRender::FlushAudioLocked() {
       << " remaining_bytes=" << cached_frame_->size();
   cached_frame_.reset();
   ResetOutputPositionLocked();
-  if (audio_track_)
+  if (audio_track_) {
     audio_track_->Flush();
+  }
 }
 
 void AVPAudioRender::SuspendForSeek() {
@@ -598,8 +602,9 @@ void AVPAudioRender::MaybeStartCompressedTrackLocked(
     passthrough_media_start_pts_us_ = audio_info->pts.us();
     passthrough_media_start_pts_valid_ = true;
   }
-  if (audio_track_started_)
+  if (audio_track_started_) {
     return;
+  }
   if (bytes_written == 0) {
     StartAudioTrackLocked("compressed sink backpressure");
     return;
@@ -642,8 +647,9 @@ void AVPAudioRender::MaybeScheduleCompressedPositionPollLocked(
 
 void AVPAudioRender::OnCompressedPositionPoll(int32_t generation) {
   std::scoped_lock lock(mutex_);
-  if (generation != passthrough_position_poll_generation_)
+  if (generation != passthrough_position_poll_generation_) {
     return;
+  }
   passthrough_position_poll_pending_ = false;
 
   if (!master_stream_ || !audio_track_ || !audio_track_started_ ||

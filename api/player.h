@@ -457,7 +457,10 @@ class Player {
    */
   virtual std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
       size_t index,
-      bool* selected = nullptr) const = 0;
+      bool* selected) const = 0;
+  std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(size_t index) const {
+    return GetTrackInfo(index, nullptr);
+  }
 
   /**
    * @brief Selects or deselects the specified track on Player Looper.

@@ -89,11 +89,8 @@ class AVPRender {
    * @param frame The media frame to render.
    * @param closure The closure to be called when the frame is rendered.
    */
-  template <
-      class Closure,
-      std::enable_if_t<
-          !std::is_convertible_v<Closure, std::unique_ptr<RenderEvent>>>* =
-          nullptr>
+  template <class Closure>
+    requires(!std::is_convertible_v<Closure, std::unique_ptr<RenderEvent>>)
   void RenderFrame(std::shared_ptr<media::MediaFrame> frame,
                    Closure&& closure) {
     RenderFrame(std::move(frame),

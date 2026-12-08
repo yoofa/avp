@@ -74,7 +74,7 @@ class WavFileAudioTrack : public media::AudioTrack {
   uint32_t sampleRate() const override { return sample_rate_; }
   uint32_t latency() const override { return 0; }
   float msecsPerFrame() const override {
-    return sample_rate_ ? (1000.0f / sample_rate_) : 0.0f;
+    return sample_rate_ ? (1000.0f / static_cast<float>(sample_rate_)) : 0.0f;
   }
   status_t GetTimestamp(media::AudioTimestamp* ts) const override;
   int64_t GetBufferDurationInUs() const override { return 0; }
@@ -82,10 +82,11 @@ class WavFileAudioTrack : public media::AudioTrack {
   status_t Open(media::audio_config_t config,
                 AudioCallback cb,
                 void* cookie) override;
+  using media::AudioTrack::Write;
   ssize_t Write(const void* buffer,
                 size_t size,
                 bool blocking,
-                std::optional<int64_t> pts_ns = std::nullopt) override;
+                std::optional<int64_t> pts_ns) override;
   status_t Start() override;
   void Stop() override;
   void Flush() override;
@@ -134,8 +135,8 @@ class FileAudioDevice : public media::AudioDevice {
       override {
     return {};
   }
-  status_t SetAudioInputDevice(int device_id) override { return 0; }
-  status_t SetAudioOutputDevice(int device_id) override { return 0; }
+  status_t SetAudioInputDevice(int /*device_id*/) override { return 0; }
+  status_t SetAudioOutputDevice(int /*device_id*/) override { return 0; }
 
  private:
   std::string path_;

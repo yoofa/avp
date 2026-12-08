@@ -104,8 +104,9 @@ class AVPDecoder::Callback : public CodecCallback {
 
 void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   const auto err = ConfigureCodec(format);
-  if (err != OK)
+  if (err != OK) {
     ReportError(err);
+  }
 }
 
 status_t AVPDecoder::ConfigureCodec(const std::shared_ptr<MediaMeta>& format) {
@@ -291,8 +292,9 @@ void AVPDecoder::OnFlush() {
   if (codec_state_ == CodecState::kConfigured) {
     if (tunnel_audio_session_id_ != 0) {
       const auto err = StartCodec();
-      if (err != OK)
+      if (err != OK) {
         ReportError(err);
+      }
     } else {
       OnStart();
     }
@@ -630,8 +632,9 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
         // pipeline to the render queue speed.
         const status_t result =
             decoder->ReleaseOutputBuffer(index, is_surface_mode && rendered);
-        if (is_surface_mode && result != OK)
+        if (is_surface_mode && result != OK) {
           submitted = false;
+        }
       }
       if (is_eos) {
         AVE_LOG(LS_INFO) << "EOS frame rendered, notifying player, is_audio="
@@ -738,10 +741,11 @@ void AVPDecoder::onMessageReceived(const std::shared_ptr<Message>& msg) {
     }
 
     case kWhatFrameRendered: {
-      if (tunnel_audio_session_id_ == 0 || !decoder_)
+      if (tunnel_audio_session_id_ == 0 || !decoder_) {
         break;
+      }
       std::shared_ptr<Message> event;
-      int64_t pts_us;
+      int64_t pts_us = 0;
       if (!msg->findMessage(kParameters, event) ||
           !event->findInt64("pts_us", &pts_us)) {
         break;

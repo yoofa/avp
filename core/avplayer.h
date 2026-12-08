@@ -104,10 +104,11 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   using State = PlayerState;
   PlayerState GetState() const override { return public_state_.load(); }
 
+  using Player::GetTrackInfo;
   size_t GetTrackCount() const override;
   std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
       size_t index,
-      bool* selected = nullptr) const override;
+      bool* selected) const override;
   status_t SelectTrack(size_t index, bool select) override;
 
  protected:

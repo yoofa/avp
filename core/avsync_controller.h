@@ -32,7 +32,8 @@ class AVSyncControllerImpl : public IAVSyncController {
   /**
    * @copydoc IAVSyncController::GetMasterClock
    */
-  int64_t GetMasterClock(int64_t unanchored_us = 0) const override;
+  using IAVSyncController::GetMasterClock;
+  int64_t GetMasterClock(int64_t unanchored_us) const override;
 
   void OnVideoFrameRendered(int64_t pts_us, bool preview) override;
   int64_t GetPlaybackPosition() const;

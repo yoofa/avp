@@ -82,7 +82,6 @@ class AVPDecoderFactory {
    */
   static bool SupportsTunnel(const std::shared_ptr<MediaMeta>& format);
 
- private:
   AVPDecoderFactory() = delete;
   ~AVPDecoderFactory() = delete;
 };
