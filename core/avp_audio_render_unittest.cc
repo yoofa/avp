@@ -81,7 +81,12 @@ class MockAudioTrack : public media::AudioTrack {
     return OK;
   }
 
-  ssize_t Write(const void* buffer, size_t size, bool /*blocking*/) override {
+  ssize_t Write(const void* buffer,
+                size_t size,
+                bool /*blocking*/,
+                std::optional<int64_t> pts_ns = std::nullopt) override {
+    if (pts_ns)
+      written_pts_ns_.push_back(*pts_ns);
     if (!ready_) {
       return -1;
     }
@@ -101,6 +106,8 @@ class MockAudioTrack : public media::AudioTrack {
     frames_written_ += size / frameSize();
     return static_cast<ssize_t>(size);
   }
+
+  const std::vector<int64_t>& written_pts_ns() const { return written_pts_ns_; }
 
   status_t Start() override {
     if (!ready_) {
@@ -165,6 +172,7 @@ class MockAudioTrack : public media::AudioTrack {
   int64_t start_time_us_ = 0;
   int64_t buffer_duration_us_ = 100000;
   std::vector<uint8_t> last_write_data_;
+  std::vector<int64_t> written_pts_ns_;
 };
 
 // Mock AudioDevice for testing
@@ -474,6 +482,73 @@ TEST_F(AVPAudioRenderTest, SeekFlushDiscardsPartiallyWrittenPcm) {
 
   EXPECT_EQ(track->GetBytesWritten(), 1024u);
   EXPECT_EQ(mock_avsync_controller_->GetAnchorMediaPts(), seek_pts_us);
+}
+
+TEST_F(AVPAudioRenderTest, TunnelAudioRetriesWithTheOriginalPresentationTime) {
+  ScopedAudioTestClock clock;
+  auto config = media::DefaultAudioConfig;
+  config.hw_av_sync = true;
+  config.audio_session_id = 42;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  audio_render_->Start();
+
+  auto track = mock_audio_device_->last_track();
+  auto* runner = mock_task_runner_factory_->runner();
+  track->LimitNextWrite(512);
+  audio_render_->RenderFrame(CreateTestAudioFrame(1'000'000));
+  runner->RunDueTasks();
+  ASSERT_EQ(track->GetBytesWritten(), 512u);
+  audio_render_->RenderFrame(CreateTestAudioFrame(1'023'220));
+  runner->AdvanceTimeUs(20'000);
+  runner->RunDueTasks();
+
+  ASSERT_GE(track->written_pts_ns().size(), 2u);
+  EXPECT_EQ(track->written_pts_ns()[0], 1'000'000'000);
+  EXPECT_EQ(track->written_pts_ns()[1], 1'000'000'000);
+}
+
+TEST_F(AVPAudioRenderTest, TunnelEac3WritesCompressedAccessUnitWithTimestamp) {
+  auto config = media::DefaultAudioConfig;
+  config.format = media::AUDIO_FORMAT_E_AC3;
+  config.channel_layout = media::CHANNEL_LAYOUT_5_1;
+  config.hw_av_sync = true;
+  config.audio_session_id = 42;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  auto track = mock_audio_device_->last_track();
+  audio_render_->Start();
+
+  auto frame = CreateTestAACFrame(123'456, {1, 2, 3, 4});
+  frame->audio_info()->codec_id = media::CodecId::AVE_CODEC_ID_EAC3;
+  frame->audio_info()->channel_layout = config.channel_layout;
+  audio_render_->RenderFrame(frame);
+  mock_task_runner_factory_->runner()->RunDueTasks();
+
+  EXPECT_EQ(mock_audio_device_->last_track(), track);
+  EXPECT_EQ(track->GetBytesWritten(), 4u);
+  EXPECT_EQ(track->written_pts_ns(), std::vector<int64_t>{123'456'000});
+}
+
+TEST_F(AVPAudioRenderTest,
+       ReopeningAudioSinkPreservesSessionAndUsesNewWriteMode) {
+  auto config = media::DefaultAudioConfig;
+  config.hw_av_sync = true;
+  config.audio_session_id = 42;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  auto tunnel_track = mock_audio_device_->last_track();
+
+  audio_render_->CloseAudioSink();
+  config.hw_av_sync = false;
+  config.audio_session_id = 0;
+  ASSERT_EQ(audio_render_->OpenAudioSink(config), OK);
+  EXPECT_FALSE(tunnel_track->ready());
+  auto pcm_track = mock_audio_device_->last_track();
+  EXPECT_EQ(pcm_track->GetConfig().audio_session_id, 42);
+  EXPECT_FALSE(pcm_track->GetConfig().hw_av_sync);
+  audio_render_->Start();
+  audio_render_->RenderFrame(CreateTestAudioFrame(1'000'000));
+  mock_task_runner_factory_->runner()->RunDueTasks();
+  EXPECT_EQ(pcm_track->GetBytesWritten(), 1024u);
+  EXPECT_TRUE(pcm_track->written_pts_ns().empty());
 }
 
 TEST_F(AVPAudioRenderTest, SeekWaitsForInFlightAudioWrite) {

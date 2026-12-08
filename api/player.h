@@ -44,6 +44,13 @@ enum class AudioPassthroughPolicy : uint8_t {
   AUTO = 2,
 };
 
+enum class TunnelPlaybackConfig : uint8_t {
+  OFF = 0,
+  AUTO = 1,
+  PREFER = 2,
+  FORCE = 3,
+};
+
 /**
  * @brief The Player class represents a media player.
  */
@@ -132,11 +139,18 @@ class Player {
       return *this;
     }
 
-    /**
-     * @brief Sets whether the player should run in audio-only mode.
-     * @param audio_only True to skip the video path, false for normal A/V.
-     * @return A reference to the Builder object.
-     */
+    Builder& setTunnelPlaybackConfig(TunnelPlaybackConfig config) {
+      tunnel_playback_config_ = config;
+      return *this;
+    }
+
+    /** Supplies a preallocated audio session ID. Zero leaves it unset. */
+    Builder& setAudioSessionId(int32_t session_id) {
+      audio_session_id_ = session_id;
+      return *this;
+    }
+
+    /** Sets whether the player should run in audio-only mode. */
     Builder& setAudioOnly(bool audio_only) {
       audio_only_ = audio_only;
       return *this;
@@ -163,6 +177,8 @@ class Player {
     AudioPassthroughPolicy passthrough_policy_ =
         AudioPassthroughPolicy::ALWAYS_PCM;
     bool audio_only_ = false;
+    TunnelPlaybackConfig tunnel_playback_config_ = TunnelPlaybackConfig::OFF;
+    int32_t audio_session_id_ = 0;
   };
 
   /**

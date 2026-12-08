@@ -82,7 +82,10 @@ class WavFileAudioTrack : public media::AudioTrack {
   status_t Open(media::audio_config_t config,
                 AudioCallback cb,
                 void* cookie) override;
-  ssize_t Write(const void* buffer, size_t size, bool blocking) override;
+  ssize_t Write(const void* buffer,
+                size_t size,
+                bool blocking,
+                std::optional<int64_t> pts_ns = std::nullopt) override;
   status_t Start() override;
   void Stop() override;
   void Flush() override;

@@ -35,6 +35,14 @@ final class PlaybackSettings {
         preferences.edit().putInt(PASSTHROUGH, policy).apply();
     }
 
+    int tunnelPlayback() {
+        return preferences.getInt("tunnel_playback", AvpPlayer.TUNNEL_PLAYBACK_OFF);
+    }
+
+    void setTunnelPlayback(int config) {
+        preferences.edit().putInt("tunnel_playback", config).apply();
+    }
+
     boolean mediaOnly() {
         return preferences.getBoolean(MEDIA_ONLY, true);
     }

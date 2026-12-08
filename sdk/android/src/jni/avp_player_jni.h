@@ -34,7 +34,9 @@ class AvpPlayerJni : public player::Player::Listener,
                const jni_zero::JavaRef<jobject>& j_http_provider,
                jboolean sync_enabled,
                player::AudioPassthroughPolicy audio_passthrough_policy,
-               jboolean audio_only);
+               jboolean audio_only,
+               player::TunnelPlaybackConfig tunnel_playback_config,
+               jint audio_session_id);
   ~AvpPlayerJni() override;
 
   // Player control methods (called from auto-generated JNI dispatch)

@@ -46,13 +46,15 @@ class AVPDecoder : public AVPDecoderBase {
     kWhatRenderBuffer = 'rndr',
     kWhatSetVideoSurface = 'sSur',
     kWhatAudioOutputFormatChanged = 'aofc',
+    kWhatFirstTunnelFrame = 'tFr1',
     kWhatDrmReleaseCrypto = 'rDrm',
   };
 
   explicit AVPDecoder(std::shared_ptr<CodecFactory> codec_factory,
                       std::shared_ptr<Message> notify,
                       std::shared_ptr<ContentSource> source,
-                      std::shared_ptr<AVPRender> render);
+                      std::shared_ptr<AVPRender> render,
+                      int32_t tunnel_audio_session_id = 0);
   ~AVPDecoder() override;
 
  protected:
@@ -80,6 +82,8 @@ class AVPDecoder : public AVPDecoderBase {
   };
 
   void OnConfigure(const std::shared_ptr<MediaMeta>& format) override;
+  status_t ConfigureCodec(const std::shared_ptr<MediaMeta>& format);
+  status_t StartCodec();
   void OnSetParameters(const std::shared_ptr<Message>& params) override;
   void OnSetVideoRender(
       const std::shared_ptr<VideoRender>& video_render) override;
@@ -103,6 +107,8 @@ class AVPDecoder : public AVPDecoderBase {
   class Callback;
   std::vector<std::shared_ptr<Callback>> callbacks_;
   int64_t codec_generation_ = 0;
+  const int32_t tunnel_audio_session_id_;
+  bool first_tunnel_frame_rendered_ = false;
   std::shared_ptr<MediaMeta> format_;
   std::shared_ptr<CodecFactory> codec_factory_;
   std::shared_ptr<Codec> decoder_;

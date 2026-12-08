@@ -41,84 +41,6 @@ const int64_t kAggregateBufferDurationUs = 200000;
 const size_t kMaxPassthroughQueueFrames = 10;
 }  // namespace
 
-media::audio_config_t AVPPassthroughDecoder::ConvertTrackInfoToAudioConfig(
-    const std::shared_ptr<MediaMeta>& meta) {
-  auto* audio_info = &(meta->track_info()->audio());
-  media::audio_config_t config = media::DefaultAudioConfig;
-
-  if (audio_info) {
-    config.sample_rate = static_cast<uint32_t>(audio_info->sample_rate_hz);
-    config.channel_layout = audio_info->channel_layout;
-
-    // Map codec to audio format
-    switch (audio_info->codec_id) {
-      case media::CodecId::AVE_CODEC_ID_PCM_S16LE:
-      case media::CodecId::AVE_CODEC_ID_PCM_S16BE:
-        config.format = media::AUDIO_FORMAT_PCM_16_BIT;
-        break;
-      case media::CodecId::AVE_CODEC_ID_PCM_S24LE:
-      case media::CodecId::AVE_CODEC_ID_PCM_S24BE:
-        config.format = media::AUDIO_FORMAT_PCM_24_BIT_PACKED;
-        break;
-      case media::CodecId::AVE_CODEC_ID_PCM_F32LE:
-      case media::CodecId::AVE_CODEC_ID_PCM_F32BE:
-        config.format = media::AUDIO_FORMAT_PCM_FLOAT;
-        break;
-      case media::CodecId::AVE_CODEC_ID_AAC:
-        config.format = media::AUDIO_FORMAT_AAC_LC;
-        config.offload_info.format = media::AUDIO_FORMAT_AAC_LC;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        config.offload_info.bit_width = audio_info->bits_per_sample;
-        break;
-      case media::CodecId::AVE_CODEC_ID_AC3:
-        config.format = media::AUDIO_FORMAT_AC3;
-        config.offload_info.format = media::AUDIO_FORMAT_AC3;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        break;
-      case media::CodecId::AVE_CODEC_ID_EAC3:
-        config.format = media::AUDIO_FORMAT_E_AC3;
-        config.offload_info.format = media::AUDIO_FORMAT_E_AC3;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        break;
-      case media::CodecId::AVE_CODEC_ID_DTS:
-        config.format = media::AUDIO_FORMAT_DTS;
-        config.offload_info.format = media::AUDIO_FORMAT_DTS;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        break;
-      case media::CodecId::AVE_CODEC_ID_TRUEHD:
-        config.format = media::AUDIO_FORMAT_DOLBY_TRUEHD;
-        config.offload_info.format = media::AUDIO_FORMAT_DOLBY_TRUEHD;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        break;
-      default:
-        AVE_LOG(LS_WARNING)
-            << "Unsupported codec: " << static_cast<int>(audio_info->codec_id)
-            << ", using PCM as fallback";
-        config.format = media::AUDIO_FORMAT_PCM_16_BIT;
-        break;
-    }
-
-    // Calculate frame size
-    if (config.format == media::AUDIO_FORMAT_PCM_16_BIT) {
-      config.frame_size = 2 * ChannelLayoutToChannelCount(
-                                  config.channel_layout);  // 2 bytes per sample
-    } else if (config.format == media::AUDIO_FORMAT_PCM_24_BIT_PACKED) {
-      config.frame_size = 3 * ChannelLayoutToChannelCount(
-                                  config.channel_layout);  // 3 bytes per sample
-    } else if (config.format == media::AUDIO_FORMAT_PCM_FLOAT) {
-      config.frame_size = 4 * ChannelLayoutToChannelCount(
-                                  config.channel_layout);  // 4 bytes per sample
-    }
-  }
-
-  return config;
-}
-
 AVPPassthroughDecoder::AVPPassthroughDecoder(
     const std::shared_ptr<Message>& notify,
     const std::shared_ptr<ContentSource>& source,
@@ -151,8 +73,8 @@ void AVPPassthroughDecoder::OnConfigure(
 
   auto audio_render = std::static_pointer_cast<AVPAudioRender>(avp_render_);
   codec_private_data_ = format ? format->private_data() : nullptr;
-  audio_config_ = ConvertTrackInfoToAudioConfig(format);
-  if (!audio_render->IsAudioSinkReady()) {
+  if (!audio_render->IsAudioSinkReady(&audio_config_)) {
+    audio_config_ = AVPAudioRender::ConvertToAudioConfig(*format);
     audio_render->OpenAudioSink(audio_config_);
   }
 
@@ -415,7 +337,8 @@ void AVPPassthroughDecoder::OnInputBufferFilled(
     const std::shared_ptr<MediaFrame>& packet) {
   auto prepared_packet =
       PreparePacketForOffload(packet, audio_config_, codec_private_data_);
-  if (audio_config_.format == media::AUDIO_FORMAT_AAC_LC) {
+  if (audio_config_.format == media::AUDIO_FORMAT_AAC_LC &&
+      !audio_config_.hw_av_sync) {
     prepared_packet = AggregateBuffer(prepared_packet);
     if (!prepared_packet) {
       return;

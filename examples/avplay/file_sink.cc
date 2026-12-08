@@ -187,7 +187,11 @@ void WavFileAudioTrack::UpdateWavHeader() {
 
 ssize_t WavFileAudioTrack::Write(const void* buffer,
                                  size_t size,
-                                 bool /*blocking*/) {
+                                 bool /*blocking*/,
+                                 std::optional<int64_t> pts_ns) {
+  if (pts_ns) {
+    return INVALID_OPERATION;
+  }
   std::scoped_lock lock(mutex_);
   if (!file_ || !ready_) {
     return -1;

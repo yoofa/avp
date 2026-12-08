@@ -6,6 +6,8 @@
 
 package io.github.yoofa.avp;
 
+import android.content.Context;
+import android.media.AudioManager;
 import android.util.Log;
 import android.view.Surface;
 
@@ -157,6 +159,15 @@ public class AvpPlayer {
     }
 
     private AvpPlayer(Builder builder) {
+        int audioSessionId = builder.audioSessionId;
+        if (audioSessionId == 0
+                && builder.tunnelPlaybackConfig != TUNNEL_PLAYBACK_OFF
+                && builder.context != null) {
+            AudioManager manager = builder.context.getSystemService(AudioManager.class);
+            if (manager != null) {
+                audioSessionId = Math.max(0, manager.generateAudioSessionId());
+            }
+        }
         AudioDevice audioDevice = builder.audioDevice;
         if (audioDevice == null) {
             audioDevice = new AndroidJavaAudioDevice();
@@ -169,7 +180,9 @@ public class AvpPlayer {
                                 builder.httpProvider,
                                 builder.syncEnabled,
                                 builder.audioPassthroughPolicy,
-                                builder.audioOnly);
+                                builder.audioOnly,
+                                builder.tunnelPlaybackConfig,
+                                audioSessionId);
         if (nativePlayer == 0) {
             throw new RuntimeException("Failed to create native player");
         }
@@ -435,13 +448,39 @@ public class AvpPlayer {
     /** Enables passthrough for supported Dolby and DTS formats only. */
     public static final int PASSTHROUGH_AUTO = 2;
 
+    public static final int TUNNEL_PLAYBACK_OFF = 0;
+    public static final int TUNNEL_PLAYBACK_AUTO = 1;
+    public static final int TUNNEL_PLAYBACK_PREFER = 2;
+    public static final int TUNNEL_PLAYBACK_FORCE = 3;
+
     /** Builder for player instances and init-only configuration. */
     public static final class Builder {
         private @Nullable AudioDevice audioDevice;
         private @Nullable HttpProvider httpProvider;
         private boolean syncEnabled = true;
         private int audioPassthroughPolicy;
+        private int tunnelPlaybackConfig;
+        private int audioSessionId;
+        private final @Nullable Context context;
         private boolean audioOnly;
+
+        public Builder() {
+            context = null;
+        }
+
+        /** Supplies a context for allocating an audio session when tunneling is requested. */
+        public Builder(Context context) {
+            this.context = context.getApplicationContext();
+        }
+
+        /** Uses an existing audio session ID. Zero requests allocation when needed. */
+        public Builder setAudioSessionId(int sessionId) {
+            if (sessionId < 0) {
+                throw new IllegalArgumentException("Invalid audio session ID: " + sessionId);
+            }
+            audioSessionId = sessionId;
+            return this;
+        }
 
         public Builder setAudioDevice(@Nullable AudioDevice audioDevice) {
             this.audioDevice = audioDevice;
@@ -455,6 +494,14 @@ public class AvpPlayer {
 
         public Builder setSyncEnabled(boolean syncEnabled) {
             this.syncEnabled = syncEnabled;
+            return this;
+        }
+
+        public Builder setTunnelPlaybackConfig(int config) {
+            if (config < TUNNEL_PLAYBACK_OFF || config > TUNNEL_PLAYBACK_FORCE) {
+                throw new IllegalArgumentException("Unknown tunnel playback config: " + config);
+            }
+            tunnelPlaybackConfig = config;
             return this;
         }
 
@@ -607,7 +654,9 @@ public class AvpPlayer {
                 HttpProvider httpProvider,
                 boolean syncEnabled,
                 @JniType("ave::player::AudioPassthroughPolicy") int audioPassthroughPolicy,
-                boolean audioOnly);
+                boolean audioOnly,
+                @JniType("ave::player::TunnelPlaybackConfig") int tunnelPlaybackConfig,
+                int audioSessionId);
 
         void setDataSource(long nativeAvpPlayerJni, @JniType("std::string") String path);
 

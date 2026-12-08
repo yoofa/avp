@@ -77,4 +77,9 @@
         <item quantity="one">%d file</item>
         <item quantity="other">%d files</item>
     </plurals>
+    <string name="tunnel_playback">Tunnel playback</string>
+    <string name="tunnel_off">Off</string>
+    <string name="tunnel_auto">Auto (1080p and above)</string>
+    <string name="tunnel_prefer">Prefer tunnel playback</string>
+    <string name="tunnel_force">Force tunnel playback</string>
 </resources>

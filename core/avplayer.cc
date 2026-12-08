@@ -30,7 +30,6 @@
 
 #include "../content_source/generic_source.h"
 
-#include "avp_passthrough_decoder.h"
 #include "message_def.h"
 
 namespace ave {
@@ -56,7 +55,9 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
                    std::shared_ptr<AudioDevice> audio_device,
                    bool sync_enabled,
                    AudioPassthroughPolicy passthrough_policy,
-                   bool audio_only)
+                   bool audio_only,
+                   TunnelPlaybackConfig tunnel_playback_config,
+                   int32_t audio_session_id)
     : task_runner_factory_(ave::base::CreateDefaultTaskRunnerFactory()),
       content_source_factory_(std::move(content_source_factory)),
       demuxer_factory_(std::move(demuxer_factory)),
@@ -67,6 +68,8 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
             [this] { return source_ != nullptr; }}),
       pending_start_with_prepare_async_(false),
       paused_for_buffering_(false),
+      tunnel_playback_config_(tunnel_playback_config),
+      audio_session_id_(audio_session_id),
       source_started_(false),
       scan_sources_pending_(false),
       audio_eos_(false),
@@ -326,6 +329,9 @@ status_t AvPlayer::SetPlaybackRate(float rate) {
   if (!std::isfinite(rate) || rate <= 0.0f) {
     return ave::BAD_VALUE;
   }
+  if (tunnel_active_ && rate != 1.0f) {
+    return INVALID_OPERATION;
+  }
   if (sync_controller_) {
     sync_controller_->SetPlaybackRate(rate);
   }
@@ -448,9 +454,9 @@ std::shared_ptr<AVPDecoderBase> AvPlayer::CreateSessionDecoder(
       audio ? nullptr : video_render_sink_, type);
 }
 
-status_t AvPlayer::InstantiateDecoder(
-    bool audio,
-    std::shared_ptr<AVPDecoderBase>& decoder) {
+status_t AvPlayer::InstantiateDecoder(bool audio,
+                                      std::shared_ptr<AVPDecoderBase>& decoder,
+                                      const media::AudioConfig* tunnel_audio) {
   if (decoder != nullptr) {
     return ave::OK;
   }
@@ -480,49 +486,49 @@ status_t AvPlayer::InstantiateDecoder(
     AVE_LOG(LS_INFO) << stream_tag << " InstantiateDecoder: mime=" << mime;
   }
 
-  // Determine decoder type — check if passthrough should be used for audio.
+  auto notify = std::make_shared<Message>(
+      audio ? kWhatAudioNotify : kWhatVideoNotify, shared_from_this());
+  notify->setInt64("session", session_);
+  notify->setInt64("stream_generation", stream_generation_);
+
   auto decoder_type = AVPDecoderFactory::DECODER_NORMAL;
-  if (audio && passthrough_policy_ != AudioPassthroughPolicy::ALWAYS_PCM) {
-    bool prefer_passthrough = ShouldUsePassthrough(format);
-    decoder_type = AVPDecoderFactory::DetermineDecoderType(
-        format, prefer_passthrough, false);
-    AVE_LOG(LS_INFO) << "InstantiateDecoder: passthrough_policy="
-                     << static_cast<int>(passthrough_policy_)
-                     << ", prefer=" << prefer_passthrough
-                     << ", decoder_type=" << decoder_type;
-  }
-
   if (audio) {
-    auto notify =
-        std::make_shared<Message>(kWhatAudioNotify, shared_from_this());
-    notify->setInt64("session", session_);
-    notify->setInt64("stream_generation", stream_generation_);
-    audio_render_ = std::make_shared<AVPAudioRender>(task_runner_factory_.get(),
-                                                     sync_controller_.get(),
-                                                     audio_device_, true);
-
-    // Passthrough cannot recover from an asynchronously reported sink-open
-    // failure.  Probe the compressed output synchronously before committing
-    // to that decoder, as NuPlayer does for offload playback.
-    if (decoder_type == AVPDecoderFactory::DECODER_PASSTHROUGH) {
-      const auto audio_config =
-          AVPPassthroughDecoder::ConvertTrackInfoToAudioConfig(format);
-      const status_t err = audio_render_->OpenAudioSink(audio_config);
-      if (err != ave::OK) {
-        AVE_LOG(LS_WARNING)
-            << "InstantiateDecoder: passthrough audio sink open failed, err="
-            << err << "; falling back to PCM decoder";
-        decoder_type = AVPDecoderFactory::DECODER_NORMAL;
+    audio_render_ = std::make_shared<AVPAudioRender>(
+        task_runner_factory_.get(), sync_controller_.get(), audio_device_, true,
+        audio_session_id_);
+    if (tunnel_audio) {
+      if ((tunnel_audio->format & media::AUDIO_FORMAT_MAIN_MASK) !=
+          media::AUDIO_FORMAT_PCM)
+        decoder_type = AVPDecoderFactory::DECODER_PASSTHROUGH;
+      auto failure =
+          std::make_shared<Message>(kWhatFailure, shared_from_this());
+      failure->setInt64("session", session_);
+      const auto err = audio_render_->OpenAudioSink(*tunnel_audio, failure);
+      if (err != OK)
+        return err;
+    } else if (passthrough_policy_ != AudioPassthroughPolicy::ALWAYS_PCM) {
+      const auto config = AVPAudioRender::ConvertToAudioConfig(*format);
+      decoder_type = AVPDecoderFactory::DetermineDecoderType(
+          format,
+          AllowsPassthrough(config.format) &&
+              audio_device_->IsFormatSupported(config),
+          false);
+      if (decoder_type == AVPDecoderFactory::DECODER_PASSTHROUGH) {
+        const auto err = audio_render_->OpenAudioSink(config);
+        if (err != OK) {
+          AVE_LOG(LS_WARNING)
+              << "Passthrough audio sink open failed, using PCM: " << err;
+          decoder_type = AVPDecoderFactory::DECODER_NORMAL;
+        }
       }
     }
 
     decoder =
         CreateSessionDecoder(true, notify, audio_render_, format, decoder_type);
+  } else if (tunnel_active_) {
+    decoder = std::make_shared<AVPDecoder>(codec_factory_, notify, source_,
+                                           nullptr, audio_session_id_);
   } else {
-    auto notify =
-        std::make_shared<Message>(kWhatVideoNotify, shared_from_this());
-    notify->setInt64("session", session_);
-    notify->setInt64("stream_generation", stream_generation_);
     video_render_ = std::make_shared<AVPVideoRender>(task_runner_factory_.get(),
                                                      sync_controller_.get());
     video_render_->SetSink(video_render_sink_);
@@ -553,7 +559,6 @@ status_t AvPlayer::InstantiateDecoder(
 
   AVE_LOG(LS_VERBOSE) << "InstantiateDecoder: configuring decoder...";
   decoder->Configure(format);
-
   // Start the renderer BEFORE starting the decoder so that no frames are
   // dropped due to the renderer not being ready.
   //
@@ -594,84 +599,70 @@ status_t AvPlayer::InstantiateDecoder(
   return ave::OK;
 }
 
-namespace {
-
-// Map codec_id to audio_format_t for passthrough capability checks.
-media::audio_format_t CodecIdToPassthroughFormat(media::CodecId codec_id) {
-  using media::CodecId;
-  switch (codec_id) {
-    case CodecId::AVE_CODEC_ID_AAC:
-      return media::AUDIO_FORMAT_AAC_LC;
-    case CodecId::AVE_CODEC_ID_AC3:
-      return media::AUDIO_FORMAT_AC3;
-    case CodecId::AVE_CODEC_ID_EAC3:
-      return media::AUDIO_FORMAT_E_AC3;
-    case CodecId::AVE_CODEC_ID_DTS:
-      return media::AUDIO_FORMAT_DTS;
-    case CodecId::AVE_CODEC_ID_TRUEHD:
-      return media::AUDIO_FORMAT_DOLBY_TRUEHD;
-    default:
-      return media::AUDIO_FORMAT_INVALID;
-  }
+bool AvPlayer::AllowsPassthrough(media::audio_format_t encoding) const {
+  if (passthrough_policy_ == AudioPassthroughPolicy::PREFER_PASSTHROUGH)
+    return (encoding & media::AUDIO_FORMAT_MAIN_MASK) !=
+           media::AUDIO_FORMAT_PCM;
+  return passthrough_policy_ == AudioPassthroughPolicy::AUTO &&
+         (encoding == media::AUDIO_FORMAT_AC3 ||
+          encoding == media::AUDIO_FORMAT_E_AC3 ||
+          encoding == media::AUDIO_FORMAT_DOLBY_TRUEHD ||
+          encoding == media::AUDIO_FORMAT_DTS);
 }
 
-}  // namespace
+std::optional<media::AudioConfig> AvPlayer::GetTunnelAudioConfig() const {
+  if (tunnel_playback_config_ == TunnelPlaybackConfig::OFF ||
+      audio_session_id_ <= 0 || !sync_enabled_ || GetPlaybackRate() != 1.0f ||
+      CurrentState() != State::kPlaying || paused_for_buffering_ ||
+      audio_only_ || !audio_device_ || !video_render_sink_ || audio_decoder_ ||
+      video_decoder_) {
+    return std::nullopt;
+  }
+  const auto audio = source_->GetTrackInfo(MediaType::AUDIO);
+  const auto video = source_->GetTrackInfo(MediaType::VIDEO);
+  if (!audio || !video ||
+      (tunnel_playback_config_ == TunnelPlaybackConfig::AUTO &&
+       (video->width() < 1920 || video->height() < 1080))) {
+    return std::nullopt;
+  }
+  const bool force = tunnel_playback_config_ == TunnelPlaybackConfig::FORCE;
+  media::CodecConfig video_config;
+  video_config.format = video;
+  video_config.video_render = video_render_sink_;
+  video_config.tunnel_audio_session_id = audio_session_id_;
+  if (!codec_factory_ ||
+      (!force && !codec_factory_->SupportsTunnel(video_config)))
+    return std::nullopt;
 
-bool AvPlayer::ShouldUsePassthrough(
-    const std::shared_ptr<MediaMeta>& format) const {
-  if (!format) {
-    return false;
+  auto compressed = AVPAudioRender::ConvertToAudioConfig(*audio);
+  if (AllowsPassthrough(compressed.format)) {
+    compressed.hw_av_sync = true;
+    compressed.audio_session_id = audio_session_id_;
+    if (force || audio_device_->IsFormatSupported(compressed))
+      return compressed;
   }
 
-  auto codec_id = format->codec();
-  auto audio_format = CodecIdToPassthroughFormat(codec_id);
-  if (audio_format == media::AUDIO_FORMAT_INVALID) {
-    AVE_LOG(LS_INFO) << "ShouldUsePassthrough: codec "
-                     << static_cast<int>(codec_id)
-                     << " not a passthrough-capable format";
-    return false;
+  const auto layout = audio->channel_layout();
+  const auto sample_rate = audio->sample_rate();
+  if (!force && ((layout != media::CHANNEL_LAYOUT_MONO &&
+                  layout != media::CHANNEL_LAYOUT_STEREO) ||
+                 (sample_rate != 44100 && sample_rate != 48000))) {
+    return std::nullopt;
   }
-
-  // PREFER_PASSTHROUGH: always try if codec supports it
-  if (passthrough_policy_ == AudioPassthroughPolicy::PREFER_PASSTHROUGH) {
-    // Check device capability if audio device is available
-    if (audio_device_ && !audio_device_->IsFormatSupported(audio_format)) {
-      AVE_LOG(LS_INFO) << "ShouldUsePassthrough: device does not support "
-                       << "format=" << static_cast<uint32_t>(audio_format);
-      return false;
-    }
-    AVE_LOG(LS_VERBOSE) << "ShouldUsePassthrough: PREFER_PASSTHROUGH, using "
-                        << "passthrough for format="
-                        << static_cast<uint32_t>(audio_format);
-    return true;
-  }
-
-  if (passthrough_policy_ == AudioPassthroughPolicy::AUTO) {
-    // Keep AAC and other formats on the PCM path in automatic mode.
-    switch (audio_format) {
-      case media::AUDIO_FORMAT_AC3:
-      case media::AUDIO_FORMAT_E_AC3:
-      case media::AUDIO_FORMAT_DOLBY_TRUEHD:
-      case media::AUDIO_FORMAT_DTS:
-        break;
-      default:
-        return false;
-    }
-    if (!audio_device_) {
-      AVE_LOG(LS_INFO) << "ShouldUsePassthrough: AUTO but no audio device";
-      return false;
-    }
-    bool supported = audio_device_->IsFormatSupported(audio_format);
-    AVE_LOG(LS_INFO) << "ShouldUsePassthrough: AUTO, device support="
-                     << supported
-                     << " for format=" << static_cast<uint32_t>(audio_format);
-    return supported;
-  }
-
-  return false;
+  media::AudioConfig audio_config{
+      .sample_rate = sample_rate,
+      .channel_layout = layout,
+      .format = media::AUDIO_FORMAT_PCM_16_BIT,
+      .offload_info = {},
+      .frame_size =
+          static_cast<uint32_t>(2 * media::ChannelLayoutToChannelCount(layout)),
+      .hw_av_sync = true,
+      .audio_session_id = audio_session_id_,
+  };
+  if (!force && !audio_device_->IsFormatSupported(audio_config))
+    return std::nullopt;
+  return audio_config;
 }
-
-///////////////////////////////////////////
 
 void AvPlayer::OnStart() {
   if (!source_started_) {
@@ -708,39 +699,23 @@ void AvPlayer::OnStart() {
     return;
   }
 
-  if (has_video && video_decoder_ == nullptr && video_render_sink_ != nullptr) {
-    AVE_LOG(LS_VERBOSE) << "OnStart: instantiating video decoder";
-    status_t err = InstantiateDecoder(false /* audio */, video_decoder_);
-    if (err != ave::OK) {
-      // Video decoder failed (e.g. unsupported codec like Dolby Vision on
-      // non-DV hardware). Degrade gracefully to audio-only playback.
-      AVE_LOG(LS_WARNING) << "OnStart: video decoder failed (err=" << err
-                          << "), falling back to audio-only playback";
-      video_decoder_ = nullptr;
-      if (video_render_) {
-        video_render_->Stop();
-        video_render_ = nullptr;
-      }
-      audio_only_ = true;
-      if (!has_audio) {
-        auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
-        fail->setInt64("session", session_);
-        fail->setInt32(kError, err);
-        fail->post();
-        return;
-      }
-    }
-  } else if (has_video) {
-    AVE_LOG(LS_WARNING)
-        << "OnStart: has video but skip decoder: video_decoder_="
-        << video_decoder_.get()
-        << ", video_render_sink_=" << video_render_sink_.get();
+  const auto tunnel_audio = GetTunnelAudioConfig();
+  if (!tunnel_audio && tunnel_playback_config_ == TunnelPlaybackConfig::FORCE) {
+    AVE_LOG(LS_ERROR) << "Forced tunnel playback requires audio, video, a "
+                         "surface and a valid audio session";
+    HandleDecoderError(INVALID_OPERATION);
+    return;
   }
-
+  if (tunnel_audio) {
+    tunnel_active_ = true;
+    AVE_LOG(LS_INFO) << "Tunnel playback selected: audio_session_id="
+                     << audio_session_id_;
+  }
   if (has_audio && audio_decoder_ == nullptr && audio_device_ != nullptr) {
     AVE_LOG(LS_VERBOSE) << "OnStart: instantiating audio decoder";
-    const status_t err = InstantiateDecoder(true /* audio */, audio_decoder_);
-    if (err != OK && err != WOULD_BLOCK) {
+    const status_t err = InstantiateDecoder(
+        true, audio_decoder_, tunnel_audio ? &*tunnel_audio : nullptr);
+    if (err != OK && (tunnel_active_ || err != WOULD_BLOCK)) {
       auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
       fail->setInt64("session", session_);
       fail->setInt32(kError, err);
@@ -751,6 +726,35 @@ void AvPlayer::OnStart() {
     AVE_LOG(LS_WARNING)
         << "OnStart: has audio but skip decoder: audio_decoder_="
         << audio_decoder_.get() << ", audio_device_=" << audio_device_.get();
+  }
+
+  if (has_video && video_decoder_ == nullptr && video_render_sink_ != nullptr) {
+    AVE_LOG(LS_VERBOSE) << "OnStart: instantiating video decoder";
+    status_t err = InstantiateDecoder(false, video_decoder_);
+    if (err != ave::OK) {
+      if (tunnel_active_ || !has_audio) {
+        auto fail = std::make_shared<Message>(kWhatFailure, shared_from_this());
+        fail->setInt64("session", session_);
+        fail->setInt32(kError, err);
+        fail->post();
+        return;
+      }
+      // Video decoder failed (e.g. unsupported codec like Dolby Vision on
+      // non-DV hardware). Degrade gracefully to audio-only playback.
+      AVE_LOG(LS_WARNING) << "OnStart: video decoder failed (err=" << err
+                          << "), falling back to audio-only playback";
+      video_decoder_ = nullptr;
+      if (video_render_) {
+        video_render_->Stop();
+        video_render_ = nullptr;
+      }
+      audio_only_ = true;
+    }
+  } else if (has_video) {
+    AVE_LOG(LS_WARNING)
+        << "OnStart: has video but skip decoder: video_decoder_="
+        << video_decoder_.get()
+        << ", video_render_sink_=" << video_render_sink_.get();
   }
 
   // Fallback: start renderers here only if they were not already started
@@ -1121,6 +1125,7 @@ void AvPlayer::BeginCleanup() {
     return;
   }
   cleanup_active_ = true;
+  tunnel_active_ = false;
   ClearQueryMetadata();
   ++scan_sources_generation_;
   scan_sources_pending_ = false;
@@ -1478,12 +1483,24 @@ void AvPlayer::OnDecoderNotify(const std::shared_ptr<Message>& msg) {
       // TODO: notify listener
       break;
     }
+    case AVPDecoder::kWhatFirstTunnelFrame: {
+      int64_t pts_us = 0;
+      msg->findInt64("pts_us", &pts_us);
+      if (generation != 0) {
+        AVE_LOG(LS_INFO) << "[VIDEO] [ave_seek] Tunnel first frame rendered: "
+                         << "id=" << seek_generation_ << " pts_us=" << pts_us;
+      } else {
+        AVE_LOG(LS_INFO) << "[VIDEO] Tunnel first frame rendered: pts_us="
+                         << pts_us;
+      }
+      break;
+    }
     case AVPDecoder::kWhatEOS: {
       int32_t is_audio = 0;
       msg->findInt32("is_audio", &is_audio);
       if (is_audio) {
         audio_eos_ = true;
-        if (sync_controller_) {
+        if (sync_controller_ && !tunnel_active_) {
           AVE_LOG(LS_INFO)
               << "Audio EOS reached, switching master clock to system clock";
           sync_controller_->SetClockType(IAVSyncController::ClockType::kSystem);
@@ -1668,17 +1685,17 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
                           << ", has video: " << (video_decoder_ != nullptr);
 
       bool rescan = false;
-      if (!audio_only_ && video_render_sink_ != nullptr &&
-          source_->GetTrackInfo(MediaType::VIDEO) &&
-          video_decoder_ == nullptr) {
-        if (InstantiateDecoder(false, video_decoder_) == WOULD_BLOCK) {
+      if (audio_device_ != nullptr && source_->GetTrackInfo(MediaType::AUDIO) &&
+          audio_decoder_ == nullptr) {
+        if (InstantiateDecoder(true, audio_decoder_) == WOULD_BLOCK) {
           rescan = true;
         }
       }
 
-      if (audio_device_ != nullptr && source_->GetTrackInfo(MediaType::AUDIO) &&
-          audio_decoder_ == nullptr) {
-        if (InstantiateDecoder(true, audio_decoder_) == WOULD_BLOCK) {
+      if (!audio_only_ && video_render_sink_ != nullptr &&
+          source_->GetTrackInfo(MediaType::VIDEO) &&
+          video_decoder_ == nullptr) {
+        if (InstantiateDecoder(false, video_decoder_) == WOULD_BLOCK) {
           rescan = true;
         }
       }

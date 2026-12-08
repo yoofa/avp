@@ -8,6 +8,7 @@
 #include "avp_audio_render.h"
 
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -18,6 +19,8 @@
 #include "base/time_utils.h"
 #include "media/audio/audio_format.h"
 #include "media/foundation/media_utils.h"
+#include "media/foundation/message.h"
+#include "message_def.h"
 
 namespace ave {
 namespace player {
@@ -54,7 +57,8 @@ int64_t GetPlayoutPositionUs(const media::AudioTimestamp& timestamp,
 AVPAudioRender::AVPAudioRender(base::TaskRunnerFactory* task_runner_factory,
                                IAVSyncController* avsync_controller,
                                std::shared_ptr<media::AudioDevice> audio_device,
-                               bool master_stream)
+                               bool master_stream,
+                               int32_t audio_session_id)
     : AVPRender(task_runner_factory, avsync_controller),
       audio_device_(std::move(audio_device)),
       master_stream_(master_stream),
@@ -66,6 +70,7 @@ AVPAudioRender::AVPAudioRender(base::TaskRunnerFactory* task_runner_factory,
       total_bytes_written_(0),
       last_audio_pts_us_(-1) {
   AVE_CHECK(audio_device_ != nullptr);
+  current_audio_config_.audio_session_id = audio_session_id;
   AVE_LOG(LS_VERBOSE) << "AVPAudioRender created, master_stream: "
                       << master_stream;
 }
@@ -74,7 +79,9 @@ AVPAudioRender::~AVPAudioRender() {
   CloseAudioSink();
 }
 
-status_t AVPAudioRender::OpenAudioSink(const media::audio_config_t& config) {
+status_t AVPAudioRender::OpenAudioSink(
+    media::audio_config_t config,
+    std::shared_ptr<media::Message> failure) {
   std::scoped_lock lock(mutex_);
 
   AVE_LOG(LS_INFO) << "Opening audio sink with sample_rate: "
@@ -82,7 +89,9 @@ status_t AVPAudioRender::OpenAudioSink(const media::audio_config_t& config) {
                    << ", channels: " << static_cast<int>(config.channel_layout)
                    << ", format: " << static_cast<int>(config.format);
 
-  // Store the configuration
+  if (config.audio_session_id == 0) {
+    config.audio_session_id = current_audio_config_.audio_session_id;
+  }
   current_audio_config_ = config;
   format_initialized_ = true;
 
@@ -91,7 +100,7 @@ status_t AVPAudioRender::OpenAudioSink(const media::audio_config_t& config) {
   if (result == OK) {
     audio_sink_ready_ = true;
     audio_track_started_ = false;
-    if (IsRunningLocked() && !IsPausedLocked() && audio_track_) {
+    if (IsRunningLocked() && !IsPausedLocked()) {
       if (IsCompressedOutputLocked()) {
         AVE_LOG(LS_INFO)
             << "Audio sink opened while renderer already running, deferring "
@@ -107,6 +116,7 @@ status_t AVPAudioRender::OpenAudioSink(const media::audio_config_t& config) {
         }
       }
     }
+    tunnel_failure_ = std::move(failure);
     AVE_LOG(LS_VERBOSE) << "Audio sink opened successfully";
   } else {
     audio_sink_ready_ = false;
@@ -117,8 +127,16 @@ status_t AVPAudioRender::OpenAudioSink(const media::audio_config_t& config) {
   return result;
 }
 
+void AVPAudioRender::ReportTunnelAudioError(status_t error) {
+  if (auto failure = std::exchange(tunnel_failure_, nullptr)) {
+    failure->setInt32(kError, error);
+    failure->post();
+  }
+}
+
 void AVPAudioRender::CloseAudioSink() {
   std::scoped_lock lock(mutex_);
+  tunnel_failure_.reset();
 
   if (audio_sink_ready_) {
     AVE_LOG(LS_VERBOSE) << "Closing audio sink";
@@ -128,9 +146,13 @@ void AVPAudioRender::CloseAudioSink() {
   }
 }
 
-bool AVPAudioRender::IsAudioSinkReady() const {
+bool AVPAudioRender::IsAudioSinkReady(media::AudioConfig* config) const {
   std::scoped_lock lock(mutex_);
-  return audio_sink_ready_ && audio_track_ && audio_track_->ready();
+  if (!audio_sink_ready_ || !audio_track_ || !audio_track_->ready())
+    return false;
+  if (config)
+    *config = current_audio_config_;
+  return true;
 }
 
 void AVPAudioRender::SetPlaybackRate(float rate) {
@@ -221,6 +243,8 @@ void AVPAudioRender::Resume() {
     const status_t result = audio_track_->Start();
     AVE_LOG_IF(LS_ERROR, result != OK)
         << "Failed to resume audio track, error: " << result;
+    if (result != OK)
+      ReportTunnelAudioError(result);
   }
   ResumeLocked();
   MaybeScheduleCompressedPositionPollLocked();
@@ -296,7 +320,9 @@ uint64_t AVPAudioRender::RenderFrameInternal(
 
   // Initialize audio track from the first frame if not yet done
   if (!format_initialized_) {
-    current_audio_config_ = ConvertToAudioConfig(audio_info);
+    auto config = ConvertToAudioConfig(*frame->meta());
+    config.audio_session_id = current_audio_config_.audio_session_id;
+    current_audio_config_ = config;
     AVE_LOG(LS_INFO) << "RenderFrameInternal[AUDIO]: lazy init - sample_rate: "
                      << current_audio_config_.sample_rate << ", channels: "
                      << static_cast<int>(current_audio_config_.channel_layout);
@@ -325,8 +351,11 @@ uint64_t AVPAudioRender::RenderFrameInternal(
   // Check for format changes
   if (HasAudioFormatChanged(frame)) {
     AVE_LOG(LS_INFO) << "Audio format changed, recreating audio track";
+    auto config = ConvertToAudioConfig(*frame->meta());
+    config.hw_av_sync = current_audio_config_.hw_av_sync;
+    config.audio_session_id = current_audio_config_.audio_session_id;
     DestroyAudioTrack();
-    current_audio_config_ = ConvertToAudioConfig(audio_info);
+    current_audio_config_ = config;
     AVE_LOG(LS_INFO) << "New audio config - sample_rate: "
                      << current_audio_config_.sample_rate << ", channels: "
                      << static_cast<int>(current_audio_config_.channel_layout)
@@ -335,6 +364,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
     status_t result = CreateAudioTrack();
     if (result != OK) {
       AVE_LOG(LS_ERROR) << "Failed to recreate audio track after format change";
+      ReportTunnelAudioError(result);
       return 0;
     }
     audio_track_started_ = false;
@@ -474,6 +504,7 @@ uint64_t AVPAudioRender::RenderFrameInternal(
     return 5000;
   } else {
     // Write error — drop the frame to avoid stalling the pipeline
+    ReportTunnelAudioError(static_cast<status_t>(bytes_written));
     AVE_LOG(LS_WARNING) << "Audio write error: " << bytes_written
                         << ", dropping frame";
     cached_frame_.reset();
@@ -543,6 +574,7 @@ status_t AVPAudioRender::StartAudioTrackLocked(const char* reason) {
       MaybeScheduleCompressedPositionPollLocked();
     }
   } else {
+    ReportTunnelAudioError(result);
     AVE_LOG(LS_ERROR) << "Failed to start audio track (" << reason
                       << "), error: " << result;
   }
@@ -698,6 +730,12 @@ bool AVPAudioRender::HasAudioFormatChanged(
     return false;
   }
 
+  if (current_audio_config_.hw_av_sync && IsCompressedOutputLocked() &&
+      audio_info->codec_id == media::CodecId::AVE_CODEC_ID_NONE) {
+    // Passthrough packets can omit the codec already specified by the track.
+    return false;
+  }
+
   // Check sample rate
   if (std::cmp_not_equal(current_audio_config_.sample_rate,
                          audio_info->sample_rate_hz)) {
@@ -707,6 +745,10 @@ bool AVPAudioRender::HasAudioFormatChanged(
   // Check channel layout
   if (current_audio_config_.channel_layout != audio_info->channel_layout) {
     return true;
+  }
+  if (current_audio_config_.hw_av_sync) {
+    return current_audio_config_.format !=
+           ConvertToAudioConfig(*frame->meta()).format;
   }
 
   // Check format (simplified check - in real implementation you'd need to map
@@ -727,67 +769,68 @@ bool AVPAudioRender::HasAudioFormatChanged(
 }
 
 media::audio_config_t AVPAudioRender::ConvertToAudioConfig(
-    const media::AudioSampleInfo* audio_info) {
+    const media::MediaMeta& meta) {
   media::audio_config_t config = media::DefaultAudioConfig;
 
-  if (audio_info) {
-    config.sample_rate = static_cast<uint32_t>(audio_info->sample_rate_hz);
-    config.channel_layout = audio_info->channel_layout;
+  config.sample_rate = meta.sample_rate();
+  config.channel_layout = meta.channel_layout();
 
-    // Map codec to audio format
-    switch (audio_info->codec_id) {
-      case media::CodecId::AVE_CODEC_ID_PCM_S16LE:
-      case media::CodecId::AVE_CODEC_ID_PCM_S16BE:
-        config.format = media::AUDIO_FORMAT_PCM_16_BIT;
-        break;
-      case media::CodecId::AVE_CODEC_ID_PCM_S24LE:
-      case media::CodecId::AVE_CODEC_ID_PCM_S24BE:
-        config.format = media::AUDIO_FORMAT_PCM_24_BIT_PACKED;
-        break;
-      case media::CodecId::AVE_CODEC_ID_PCM_F32LE:
-      case media::CodecId::AVE_CODEC_ID_PCM_F32BE:
-        config.format = media::AUDIO_FORMAT_PCM_FLOAT;
-        break;
-      case media::CodecId::AVE_CODEC_ID_AAC:
-        config.format = media::AUDIO_FORMAT_AAC_LC;
-        config.offload_info.format = media::AUDIO_FORMAT_AAC_LC;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        config.offload_info.bit_width = audio_info->bits_per_sample;
-        break;
-      case media::CodecId::AVE_CODEC_ID_AC3:
-        config.format = media::AUDIO_FORMAT_AC3;
-        config.offload_info.format = media::AUDIO_FORMAT_AC3;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        break;
-      case media::CodecId::AVE_CODEC_ID_DTS:
-        config.format = media::AUDIO_FORMAT_DTS;
-        config.offload_info.format = media::AUDIO_FORMAT_DTS;
-        config.offload_info.sample_rate = config.sample_rate;
-        config.offload_info.channel_layout = config.channel_layout;
-        break;
-      default:
-        AVE_LOG(LS_WARNING)
-            << "Unsupported codec: " << static_cast<int>(audio_info->codec_id)
-            << ", using PCM as fallback";
-        config.format = media::AUDIO_FORMAT_PCM_16_BIT;
-        break;
-    }
-
-    // Calculate frame size
-    if (config.format == media::AUDIO_FORMAT_PCM_16_BIT) {
-      config.frame_size = 2 * ChannelLayoutToChannelCount(
-                                  config.channel_layout);  // 2 bytes per sample
-    } else if (config.format == media::AUDIO_FORMAT_PCM_24_BIT_PACKED) {
-      config.frame_size = 3 * ChannelLayoutToChannelCount(
-                                  config.channel_layout);  // 3 bytes per sample
-    } else if (config.format == media::AUDIO_FORMAT_PCM_FLOAT) {
-      config.frame_size = 4 * ChannelLayoutToChannelCount(
-                                  config.channel_layout);  // 4 bytes per sample
-    }
+  // Map codec to audio format
+  switch (meta.codec()) {
+    case media::CodecId::AVE_CODEC_ID_PCM_S16LE:
+    case media::CodecId::AVE_CODEC_ID_PCM_S16BE:
+      config.format = media::AUDIO_FORMAT_PCM_16_BIT;
+      break;
+    case media::CodecId::AVE_CODEC_ID_PCM_S24LE:
+    case media::CodecId::AVE_CODEC_ID_PCM_S24BE:
+      config.format = media::AUDIO_FORMAT_PCM_24_BIT_PACKED;
+      break;
+    case media::CodecId::AVE_CODEC_ID_PCM_F32LE:
+    case media::CodecId::AVE_CODEC_ID_PCM_F32BE:
+      config.format = media::AUDIO_FORMAT_PCM_FLOAT;
+      break;
+    case media::CodecId::AVE_CODEC_ID_AAC:
+      config.format = media::AUDIO_FORMAT_AAC_LC;
+      config.offload_info.bit_width = meta.bits_per_sample();
+      break;
+    case media::CodecId::AVE_CODEC_ID_AC3:
+      config.format = media::AUDIO_FORMAT_AC3;
+      break;
+    case media::CodecId::AVE_CODEC_ID_EAC3:
+      config.format = media::AUDIO_FORMAT_E_AC3;
+      break;
+    case media::CodecId::AVE_CODEC_ID_TRUEHD:
+      config.format = media::AUDIO_FORMAT_DOLBY_TRUEHD;
+      break;
+    case media::CodecId::AVE_CODEC_ID_DTS:
+      config.format = media::AUDIO_FORMAT_DTS;
+      break;
+    default:
+      AVE_LOG(LS_WARNING) << "Unsupported codec: "
+                          << static_cast<int>(meta.codec())
+                          << ", using PCM as fallback";
+      config.format = media::AUDIO_FORMAT_PCM_16_BIT;
+      break;
   }
 
+  if ((config.format & media::AUDIO_FORMAT_MAIN_MASK) !=
+      media::AUDIO_FORMAT_PCM) {
+    config.offload_info.format = config.format;
+    config.offload_info.sample_rate = config.sample_rate;
+    config.offload_info.channel_layout = config.channel_layout;
+  }
+
+  // Calculate frame size
+  if (config.format == media::AUDIO_FORMAT_PCM_16_BIT) {
+    config.frame_size = 2 * ChannelLayoutToChannelCount(
+                                config.channel_layout);  // 2 bytes per sample
+  } else if (config.format == media::AUDIO_FORMAT_PCM_24_BIT_PACKED) {
+    config.frame_size = 3 * ChannelLayoutToChannelCount(
+                                config.channel_layout);  // 3 bytes per sample
+  } else if (config.format == media::AUDIO_FORMAT_PCM_FLOAT) {
+    config.frame_size = 4 * ChannelLayoutToChannelCount(
+                                config.channel_layout);  // 4 bytes per sample
+  }
   return config;
 }
 
@@ -809,6 +852,15 @@ ssize_t AVPAudioRender::WriteAudioData(
 
   // The queue entry and cached frame remain in use until this write is
   // committed. Serialize the non-blocking write with stop and flush.
+  if (current_audio_config_.hw_av_sync) {
+    const auto pts = frame->meta()->pts();
+    if (!pts.IsFinite() ||
+        pts.us() < std::numeric_limits<int64_t>::min() / 1000 ||
+        pts.us() > std::numeric_limits<int64_t>::max() / 1000) {
+      return BAD_VALUE;
+    }
+    return track->Write(data, size, false, pts.us() * 1000);
+  }
   const ssize_t bytes_written = track->Write(data, size, false);
 
   AVE_LOG(LS_VERBOSE) << "WriteAudioData: requested=" << size

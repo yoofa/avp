@@ -5,6 +5,7 @@
  * Distributed under terms of the GPLv2 license.
  */
 #include "avp_decoder.h"
+
 #include <unistd.h>
 
 #include <strings.h>
@@ -40,8 +41,10 @@ constexpr size_t kMaxQueuedAudioAccessUnits = 96;
 AVPDecoder::AVPDecoder(std::shared_ptr<CodecFactory> codec_factory,
                        std::shared_ptr<Message> notify,
                        std::shared_ptr<ContentSource> source,
-                       std::shared_ptr<AVPRender> render)
+                       std::shared_ptr<AVPRender> render,
+                       int32_t tunnel_audio_session_id)
     : AVPDecoderBase(notify, source, render),
+      tunnel_audio_session_id_(tunnel_audio_session_id),
       codec_factory_(std::move(codec_factory)),
       is_audio_(false),
       eos_reached_(false),
@@ -79,7 +82,11 @@ class AVPDecoder::Callback : public CodecCallback {
     msg->setInt32(kError, error);
     msg->post();
   }
-  void OnFrameRendered(std::shared_ptr<Message>) override {}
+  void OnFrameRendered(std::shared_ptr<Message> event) override {
+    auto msg = Make(kWhatFrameRendered);
+    msg->setMessage(kParameters, event);
+    msg->post();
+  }
 
  private:
   std::shared_ptr<Message> Make(uint32_t what) {
@@ -96,6 +103,12 @@ class AVPDecoder::Callback : public CodecCallback {
 };
 
 void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
+  const auto err = ConfigureCodec(format);
+  if (err != OK)
+    ReportError(err);
+}
+
+status_t AVPDecoder::ConfigureCodec(const std::shared_ptr<MediaMeta>& format) {
   AVE_CHECK(format != nullptr);
   AVE_CHECK(decoder_ == nullptr);
 
@@ -111,8 +124,7 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   if (codec_id == CodecId::AVE_CODEC_ID_NONE) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnConfigure: unknown codec, mime="
                       << mime;
-    ReportError(ave::media::ERROR_UNSUPPORTED);
-    return;
+    return media::ERROR_UNSUPPORTED;
   }
 
   AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: codec_id="
@@ -120,6 +132,7 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
                       << ", creating decoder via factory for mime=" << mime;
   auto config = std::make_shared<ave::media::CodecConfig>();
   config->format = format;
+  config->tunnel_audio_session_id = tunnel_audio_session_id_;
   config->info.mime = mime;
   config->info.media_type = is_audio_ ? MediaType::AUDIO : MediaType::VIDEO;
   if (video_render_) {
@@ -136,8 +149,7 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
   if (decoder_ == nullptr) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnConfigure: decoder create failed"
                       << ", mime=" << mime;
-    ReportError(ave::media::ERROR_UNSUPPORTED);
-    return;
+    return media::ERROR_UNSUPPORTED;
   }
 
   AVE_LOG(LS_VERBOSE)
@@ -149,17 +161,27 @@ void AVPDecoder::OnConfigure(const std::shared_ptr<MediaMeta>& format) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnConfigure: Configure failed, err="
                       << err;
     decoder_.reset();
-    ReportError(err);
-    return;
+    return err;
   }
 
+  if (tunnel_audio_session_id_ != 0 && !decoder_->IsTunneled()) {
+    decoder_->Release();
+    decoder_.reset();
+    return media::ERROR_UNSUPPORTED;
+  }
+  first_tunnel_frame_rendered_ = false;
   AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: setting callback";
   auto callback =
       std::make_shared<Callback>(shared_from_this(), ++codec_generation_);
-  callbacks_.push_back(callback);
-  decoder_->SetCallback(callback.get());
+  if (const auto status = decoder_->SetCallback(callback.get()); status != OK) {
+    decoder_->Release();
+    decoder_.reset();
+    return status;
+  }
+  callbacks_.push_back(std::move(callback));
   codec_state_ = CodecState::kConfigured;
   AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnConfigure: complete";
+  return OK;
 }
 
 void AVPDecoder::OnSetParameters(const std::shared_ptr<Message>& params) {
@@ -180,18 +202,25 @@ void AVPDecoder::OnSetVideoRender(
 }
 
 void AVPDecoder::OnStart() {
+  const auto err = StartCodec();
+  if (err != OK) {
+    ReportError(err);
+    return;
+  }
+  OnRequestInputBuffers();
+}
+
+status_t AVPDecoder::StartCodec() {
   AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnStart: is_audio=" << is_audio_;
   if (decoder_ == nullptr) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnStart: no decoder";
-    ReportError(ave::UNKNOWN_ERROR);
-    return;
+    return UNKNOWN_ERROR;
   }
 
   if (codec_state_ != CodecState::kConfigured) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnStart: invalid codec state="
                       << static_cast<int32_t>(codec_state_);
-    ReportError(ave::INVALID_OPERATION);
-    return;
+    return INVALID_OPERATION;
   }
 
   status_t err = decoder_->Start();
@@ -199,13 +228,11 @@ void AVPDecoder::OnStart() {
   if (err != ave::OK) {
     AVE_LOG(LS_ERROR) << "AVPDecoder::OnStart: Start failed, err=" << err;
     decoder_.reset();
-    ReportError(err);
-    return;
+    return err;
   }
 
   codec_state_ = CodecState::kRunning;
-  AVE_LOG(LS_VERBOSE) << "AVPDecoder::OnStart: codec started, requesting input";
-  OnRequestInputBuffers();
+  return OK;
 }
 
 void AVPDecoder::OnPause() {
@@ -262,7 +289,13 @@ void AVPDecoder::OnFlush() {
   OnShutdown();
   OnConfigure(format);
   if (codec_state_ == CodecState::kConfigured) {
-    OnStart();
+    if (tunnel_audio_session_id_ != 0) {
+      const auto err = StartCodec();
+      if (err != OK)
+        ReportError(err);
+    } else {
+      OnStart();
+    }
     OnPause();
   }
   input_packet_queue_.clear();
@@ -477,6 +510,11 @@ void AVPDecoder::HandleAnOutputBuffer(size_t index) {
   if (decoder_ == nullptr) {
     AVE_LOG(LS_ERROR) << "HandleAnOutputBuffer: decoder is nullptr";
     ReportError(ave::NO_INIT);
+    return;
+  }
+
+  if (tunnel_audio_session_id_ != 0) {
+    decoder_->ReleaseOutputBuffer(index, false);
     return;
   }
 
@@ -700,7 +738,26 @@ void AVPDecoder::onMessageReceived(const std::shared_ptr<Message>& msg) {
     }
 
     case kWhatFrameRendered: {
-      // No longer used: release is handled in render callback.
+      if (tunnel_audio_session_id_ == 0 || !decoder_)
+        break;
+      std::shared_ptr<Message> event;
+      int64_t pts_us;
+      if (!msg->findMessage(kParameters, event) ||
+          !event->findInt64("pts_us", &pts_us)) {
+        break;
+      }
+      if (event->contains("eos")) {
+        auto notify = notify_->dup();
+        notify->setInt32(kWhat, kWhatEOS);
+        notify->setInt32("is_audio", 0);
+        notify->post();
+      } else if (!first_tunnel_frame_rendered_) {
+        first_tunnel_frame_rendered_ = true;
+        auto notify = notify_->dup();
+        notify->setInt32(kWhat, kWhatFirstTunnelFrame);
+        notify->setInt64("pts_us", pts_us);
+        notify->post();
+      }
       break;
     }
 

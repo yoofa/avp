@@ -222,8 +222,10 @@ public class PlayerActivity extends AppCompatActivity {
         findViewById(R.id.playerStatusPanel).setVisibility(View.VISIBLE);
         try {
             AvpPlayer.Builder builder =
-                    new AvpPlayer.Builder().setHttpProvider(new OkHttpHttpProvider(this));
-            builder.setAudioPassthroughPolicy(settings.passthrough()).setAudioOnly(audioOnly);
+                    new AvpPlayer.Builder(this).setHttpProvider(new OkHttpHttpProvider(this));
+            builder.setAudioPassthroughPolicy(settings.passthrough())
+                    .setTunnelPlaybackConfig(settings.tunnelPlayback())
+                    .setAudioOnly(audioOnly);
             AvpPlayer opening = builder.build();
             player = opening;
             AveConfig.setSeekLogsEnabled(settings.seekLogsEnabled());

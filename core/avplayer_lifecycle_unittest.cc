@@ -110,6 +110,12 @@ class ControlledSource : public ContentSource {
   std::shared_ptr<MediaMeta> track_metadata = Format(MediaType::VIDEO);
   static std::shared_ptr<MediaMeta> Format(MediaType type) {
     auto format = std::make_shared<MediaMeta>();
+    format->SetStreamType(type);
+    if (type == MediaType::AUDIO) {
+      format->SetCodec(media::CodecId::AVE_CODEC_ID_AAC)
+          .SetSampleRate(44100)
+          .SetChannelLayout(media::CHANNEL_LAYOUT_MONO);
+    }
     format->SetMime(type == MediaType::AUDIO ? "audio/aac" : "video/avc");
     return format;
   }
@@ -206,6 +212,10 @@ class ControlledPlayer : public AvPlayer {
   }
   bool block_configure = false;
   bool fail_decoder = false;
+  bool HasAudioAtVideoCreation() {
+    std::scoped_lock lock(mutex_);
+    return audio_at_video_creation_;
+  }
 
  protected:
   std::shared_ptr<AVPDecoderBase> CreateSessionDecoder(
@@ -222,6 +232,8 @@ class ControlledPlayer : public AvPlayer {
       decoder->configure.Close();
     }
     std::scoped_lock lock(mutex_);
+    if (!audio)
+      audio_at_video_creation_ = audio_ != nullptr;
     (audio ? audio_ : video_) = decoder;
     return decoder;
   }
@@ -229,6 +241,7 @@ class ControlledPlayer : public AvPlayer {
  private:
   std::mutex mutex_;
   std::shared_ptr<ControlledDecoder> audio_, video_;
+  bool audio_at_video_creation_ = false;
 };
 
 class Events : public Player::Listener {
@@ -295,6 +308,87 @@ class PlayerLifecycleTest : public testing::Test {
   std::shared_ptr<ControlledSource> source;
   std::shared_ptr<Events> events;
 };
+
+class PlayerTunnelTest
+    : public testing::TestWithParam<
+          std::tuple<AudioPassthroughPolicy, TunnelPlaybackConfig>> {};
+
+TEST_P(PlayerTunnelTest, SelectedTunnelAudioOpenFailureIsTerminal) {
+  class AudioDevice : public NullAudioDevice {
+   public:
+    bool IsFormatSupported(const media::AudioConfig& config) override {
+      queried_format = config.format;
+      return config.hw_av_sync && config.audio_session_id == 42 &&
+             config.sample_rate == 44100 &&
+             config.channel_layout == media::CHANNEL_LAYOUT_MONO;
+    }
+    std::shared_ptr<media::AudioTrack> CreateAudioTrack() override {
+      ++opens;
+      return nullptr;
+    }
+    media::audio_format_t queried_format = media::AUDIO_FORMAT_INVALID;
+    std::atomic<int> opens{0};
+  };
+  class Factory : public media::CodecFactory {
+   public:
+    bool SupportsTunnel(const media::CodecConfig& config) override {
+      return config.tunnel_audio_session_id == 42 && config.video_render &&
+             config.GetMime() == "video/avc";
+    }
+    std::shared_ptr<media::Codec> CreateCodec(
+        const media::CodecConfig&) override {
+      ADD_FAILURE() << "Decoder creation after tunnel audio open failed";
+      return nullptr;
+    }
+    std::vector<media::CodecInfo> GetSupportedCodecs() override { return {}; }
+    std::string name() const override { return "test"; }
+    int16_t priority() const override { return 0; }
+  };
+  const auto [policy, tunnel] = GetParam();
+  auto audio = std::make_shared<AudioDevice>();
+  auto player =
+      std::make_shared<AvPlayer>(nullptr, nullptr, std::make_shared<Factory>(),
+                                 audio, true, policy, false, tunnel, 42);
+  auto source = std::make_shared<ControlledSource>();
+  source->audio = true;
+  auto events = std::make_shared<Events>();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(std::make_shared<NullVideoSink>());
+  ASSERT_EQ(player->SetDataSource(source), OK);
+  ASSERT_TRUE(WaitFor([&] { return events->installed == 1; }));
+  ASSERT_EQ(player->Prepare(), OK);
+  ASSERT_TRUE(WaitFor([&] { return source->prepares == 1; }));
+  source->Notification()->OnPrepared(OK);
+  ASSERT_TRUE(WaitFor([&] { return events->prepared == 1; }));
+  player->Start();
+  EXPECT_TRUE(WaitFor([&] { return events->errors == 1; }));
+  EXPECT_EQ(player->GetState(), PlayerState::kError);
+  player->Release();
+  EXPECT_EQ(audio->opens, 1);
+  EXPECT_EQ(audio->queried_format,
+            tunnel == TunnelPlaybackConfig::FORCE ? media::AUDIO_FORMAT_INVALID
+            : policy == AudioPassthroughPolicy::PREFER_PASSTHROUGH
+                ? media::AUDIO_FORMAT_AAC_LC
+                : media::AUDIO_FORMAT_PCM_16_BIT);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AudioPolicy,
+    PlayerTunnelTest,
+    testing::Combine(
+        testing::Values(AudioPassthroughPolicy::ALWAYS_PCM,
+                        AudioPassthroughPolicy::AUTO,
+                        AudioPassthroughPolicy::PREFER_PASSTHROUGH),
+        testing::Values(TunnelPlaybackConfig::PREFER,
+                        TunnelPlaybackConfig::FORCE)));
+
+TEST_F(PlayerLifecycleTest, CreatesAudioDecoderBeforeVideoDecoder) {
+  source->audio = true;
+  Play();
+  ASSERT_NE(player->Decoder(true), nullptr);
+  EXPECT_TRUE(player->HasAudioAtVideoCreation());
+}
 
 TEST_F(PlayerLifecycleTest, QueriesUseIndependentMetadataWithoutCallingSource) {
   const uint8_t private_data[] = {1, 2, 3};

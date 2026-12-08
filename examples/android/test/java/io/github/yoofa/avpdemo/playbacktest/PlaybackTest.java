@@ -73,7 +73,11 @@ public final class PlaybackTest extends Instrumentation {
                     },
                     new Handler(imageThread.getLooper()));
             AvpPlayer player =
-                    new AvpPlayer.Builder()
+                    new AvpPlayer.Builder(getTargetContext())
+                            .setTunnelPlaybackConfig(
+                                    "true".equals(arguments.getString("prefer_tunnel"))
+                                            ? AvpPlayer.TUNNEL_PLAYBACK_PREFER
+                                            : AvpPlayer.TUNNEL_PLAYBACK_OFF)
                             .setAudioPassthroughPolicy(
                                     offload
                                             ? AvpPlayer.PASSTHROUGH_PREFER_PASSTHROUGH

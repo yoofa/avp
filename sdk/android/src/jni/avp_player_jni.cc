@@ -57,7 +57,9 @@ AvpPlayerJni::AvpPlayerJni(
     const jni_zero::JavaRef<jobject>& j_http_provider,
     jboolean sync_enabled,
     player::AudioPassthroughPolicy audio_passthrough_policy,
-    jboolean audio_only)
+    jboolean audio_only,
+    player::TunnelPlaybackConfig tunnel_playback_config,
+    jint audio_session_id)
     : j_player_(env, j_player) {
   AVE_LOG(LS_VERBOSE) << "AvpPlayerJni::AvpPlayerJni created";
 
@@ -78,6 +80,8 @@ AvpPlayerJni::AvpPlayerJni(
   }
   builder.setSyncEnabled(sync_enabled)
       .setAudioPassthroughPolicy(audio_passthrough_policy)
+      .setTunnelPlaybackConfig(tunnel_playback_config)
+      .setAudioSessionId(audio_session_id)
       .setAudioOnly(audio_only);
 
   player_ = builder.build();
@@ -412,10 +416,13 @@ static jlong JNI_AvpPlayer_Init(
     const jni_zero::JavaRef<jobject>& j_http_provider,
     jboolean sync_enabled,
     player::AudioPassthroughPolicy audio_passthrough_policy,
-    jboolean audio_only) {
+    jboolean audio_only,
+    player::TunnelPlaybackConfig tunnel_playback_config,
+    jint audio_session_id) {
   auto* player =
       new AvpPlayerJni(env, j_caller, j_audio_device, j_http_provider,
-                       sync_enabled, audio_passthrough_policy, audio_only);
+                       sync_enabled, audio_passthrough_policy, audio_only,
+                       tunnel_playback_config, audio_session_id);
   return reinterpret_cast<jlong>(player);
 }
 

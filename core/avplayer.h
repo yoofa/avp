@@ -51,7 +51,9 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
       std::shared_ptr<AudioDevice> audio_device,
       bool sync_enabled,
       AudioPassthroughPolicy passthrough_policy,
-      bool audio_only);
+      bool audio_only,
+      TunnelPlaybackConfig tunnel_playback_config = TunnelPlaybackConfig::OFF,
+      int32_t audio_session_id = 0);
 
   ~AvPlayer() override;
 
@@ -181,6 +183,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   /****** action methods ******/
   // Internal state machine style handlers
   void OnStart();
+  std::optional<media::AudioConfig> GetTunnelAudioConfig() const;
   void OnPause();
   void OnResume();
 
@@ -193,8 +196,9 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   void PerformSetVideoRender(std::shared_ptr<VideoRender> video_render);
   void PostScanSources();
   status_t InstantiateDecoder(bool audio,
-                              std::shared_ptr<AVPDecoderBase>& decoder);
-  bool ShouldUsePassthrough(const std::shared_ptr<MediaMeta>& format) const;
+                              std::shared_ptr<AVPDecoderBase>& decoder,
+                              const media::AudioConfig* tunnel_audio = nullptr);
+  bool AllowsPassthrough(media::audio_format_t encoding) const;
   void PerformDecoderFlush();
   void NotifyDriverSeekComplete();
   void HandleFlushComplete(bool audio);
@@ -267,6 +271,9 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   bool sync_enabled_ = true;
   AudioPassthroughPolicy passthrough_policy_ =
       AudioPassthroughPolicy::ALWAYS_PCM;
+  const TunnelPlaybackConfig tunnel_playback_config_;
+  const int32_t audio_session_id_;
+  std::atomic<bool> tunnel_active_ = false;
   bool audio_only_ = false;
   bool configured_audio_only_ = false;
   bool source_started_;

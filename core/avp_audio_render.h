@@ -26,6 +26,8 @@ namespace player {
  */
 class AVPAudioRender : public AVPRender {
  public:
+  static media::AudioConfig ConvertToAudioConfig(const media::MediaMeta& meta);
+
   /**
    * @brief Constructs AVPAudioRender with required parameters.
    * @param task_runner_factory Factory for creating task runners.
@@ -38,7 +40,8 @@ class AVPAudioRender : public AVPRender {
   AVPAudioRender(base::TaskRunnerFactory* task_runner_factory,
                  IAVSyncController* avsync_controller,
                  std::shared_ptr<media::AudioDevice> audio_device,
-                 bool master_stream = true);
+                 bool master_stream = true,
+                 int32_t audio_session_id = 0);
 
   ~AVPAudioRender() override;
 
@@ -49,7 +52,8 @@ class AVPAudioRender : public AVPRender {
    * @param config The audio configuration for the sink.
    * @return Status of the operation.
    */
-  status_t OpenAudioSink(const media::audio_config_t& config);
+  status_t OpenAudioSink(media::audio_config_t config,
+                         std::shared_ptr<media::Message> failure = nullptr);
 
   /**
    * @brief Closes the audio sink and releases resources.
@@ -60,7 +64,7 @@ class AVPAudioRender : public AVPRender {
    * @brief Checks if the audio sink is ready for playback.
    * @return True if ready, false otherwise.
    */
-  bool IsAudioSinkReady() const;
+  bool IsAudioSinkReady(media::AudioConfig* config = nullptr) const;
 
   /**
    * @brief Sets the playback rate for audio playback.
@@ -135,20 +139,14 @@ class AVPAudioRender : public AVPRender {
       REQUIRES(mutex_);
 
   /**
-   * @brief Converts MediaFrame audio info to audio_config_t.
-   * @param audio_info The frame's audio sample metadata.
-   * @return The audio configuration.
-   */
-  static media::audio_config_t ConvertToAudioConfig(
-      const media::AudioSampleInfo* audio_info);
-
-  /**
    * @brief Writes audio data to the audio track.
    * @param frame The audio frame containing data to write.
    * @return Number of bytes written or negative error code.
    */
   ssize_t WriteAudioData(const std::shared_ptr<media::MediaFrame>& frame)
       REQUIRES(mutex_);
+  void ReportTunnelAudioError(status_t error) REQUIRES(mutex_);
+  std::shared_ptr<media::Message> tunnel_failure_;
 
   /**
    * @brief Updates the sync controller anchor if this is the master stream.
