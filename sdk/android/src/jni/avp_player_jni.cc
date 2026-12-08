@@ -332,16 +332,28 @@ jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
 
   if (j_track_info.obj()) {
     Java_TrackInfo_setSelected(env, j_track_info, selected);
+    const auto& track = *meta->track_info();
+    const auto& description = track.description;
+    Java_TrackInfo_setDescription(
+        env, j_track_info, description.title, description.language,
+        description.handler_name, description.codec_tag,
+        static_cast<jint>(description.disposition), meta->bitrate());
     const std::string& mime = meta->mime();
     if (!mime.empty()) {
       Java_TrackInfo_setMimeType(env, j_track_info, mime);
     }
     if (meta->stream_type() == media::MediaType::VIDEO) {
-      Java_TrackInfo_setVideoSize(env, j_track_info, meta->width(),
-                                  meta->height());
+      const auto [num, den] = meta->frame_rate();
+      Java_TrackInfo_setVideoFormat(env, j_track_info, meta->width(),
+                                    meta->height(),
+                                    static_cast<double>(num) / den);
     } else if (meta->stream_type() == media::MediaType::AUDIO) {
-      Java_TrackInfo_setAudioSampleRate(env, j_track_info,
-                                        static_cast<jint>(meta->sample_rate()));
+      const auto channels = track.audio().channel_count;
+      Java_TrackInfo_setAudioFormat(
+          env, j_track_info, static_cast<jint>(meta->sample_rate()),
+          channels > 0
+              ? channels
+              : media::ChannelLayoutToChannelCount(meta->channel_layout()));
     }
   }
 

@@ -438,14 +438,13 @@ public class PlayerActivity extends AppCompatActivity {
         StringBuilder details = new StringBuilder();
         for (int index = 0, count = player.getTrackCount(); index < count; index++) {
             TrackInfo track = player.getTrackInfo(index);
-            if (track == null || !track.isSelected() || track.getMimeType() == null) continue;
-            if (track.getTrackType() == TrackInfo.MEDIA_TRACK_TYPE_VIDEO && !audioOnly) {
-                details.append(getString(R.string.stats_video_codec, track.getMimeType()))
-                        .append('\n');
-            } else if (track.getTrackType() == TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
-                details.append(getString(R.string.stats_audio_codec, track.getMimeType()))
-                        .append('\n');
-            }
+            if (track == null || !track.isSelected()) continue;
+            int type = track.getTrackType();
+            if (type == TrackInfo.MEDIA_TRACK_TYPE_VIDEO && audioOnly) continue;
+            details.append(trackTypeLabel(type))
+                    .append(": ")
+                    .append(trackLabel(track))
+                    .append('\n');
         }
         TextView tracks = findViewById(R.id.playerStatsTracks);
         tracks.setText(details.toString().trim());
@@ -609,18 +608,101 @@ public class PlayerActivity extends AppCompatActivity {
                         && track.getTrackType() == TrackInfo.MEDIA_TRACK_TYPE_TIMED_TEXT);
     }
 
+    private static String trackTypeLabel(int type) {
+        switch (type) {
+            case TrackInfo.MEDIA_TRACK_TYPE_VIDEO:
+                return "Video";
+            case TrackInfo.MEDIA_TRACK_TYPE_AUDIO:
+                return "Audio";
+            case TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE:
+            case TrackInfo.MEDIA_TRACK_TYPE_TIMED_TEXT:
+                return "Subtitles";
+            default:
+                return "Media";
+        }
+    }
+
     private static String trackLabel(TrackInfo track) {
-        String label = "Track " + (track.getTrackIndex() + 1);
-        if (track.getMimeType() != null) label += "  ·  " + track.getMimeType();
+        List<String> parts = new ArrayList<>();
+        String title = track.getTitle();
+        if (title == null || title.trim().isEmpty()) {
+            String handler = track.getHandlerName();
+            if (handler != null && !TrackHandlerNames.isGeneric(handler)) {
+                title = handler;
+            }
+        }
+        if (title != null && !title.trim().isEmpty()) parts.add(title.trim());
+        String language = track.getLanguage();
+        if (language != null
+                && !language.isEmpty()
+                && !language.equalsIgnoreCase("und")
+                && !language.equalsIgnoreCase("zxx")) {
+            java.util.Locale locale = java.util.Locale.forLanguageTag(language);
+            String display = locale.getDisplayName();
+            parts.add(display.isEmpty() ? language : display);
+        }
+        String mime = track.getMimeType();
+        if (mime != null && !mime.isEmpty()) {
+            switch (mime) {
+                case "video/avc":
+                    parts.add("H.264");
+                    break;
+                case "video/hevc":
+                    parts.add("HEVC");
+                    break;
+                case "video/dolby-vision":
+                    parts.add("Dolby Vision");
+                    break;
+                case "video/av01":
+                    parts.add("AV1");
+                    break;
+                case "video/x-vnd.on2.vp9":
+                    parts.add("VP9");
+                    break;
+                case "audio/mp4a-latm":
+                    parts.add("AAC");
+                    break;
+                case "audio/ac3":
+                    parts.add("Dolby Digital (AC-3)");
+                    break;
+                case "audio/eac3":
+                    parts.add("Dolby Digital Plus (E-AC-3)");
+                    break;
+                default:
+                    parts.add(mime);
+                    break;
+            }
+        } else if (track.getCodecTag() != null && !track.getCodecTag().isEmpty()) {
+            parts.add(track.getCodecTag());
+        }
         MediaFormat format = track.getFormat();
         if (format != null && format.getWidth() > 0 && format.getHeight() > 0) {
-            label += "  ·  " + format.getWidth() + " × " + format.getHeight();
+            parts.add(format.getWidth() + " × " + format.getHeight());
         }
-        if (format != null && format.getSampleRate() > 0) {
-            label += "  ·  " + format.getSampleRate() + " Hz";
+        if (track.getFrameRate() > 0) {
+            java.text.NumberFormat rate = java.text.NumberFormat.getNumberInstance();
+            rate.setMaximumFractionDigits(3);
+            parts.add(rate.format(track.getFrameRate()) + " fps");
         }
-        if (track.getLanguage() != null) label += "  ·  " + track.getLanguage();
-        return label;
+        if (track.getChannelCount() > 0) {
+            parts.add(
+                    track.getChannelCount() == 1
+                            ? "Mono"
+                            : track.getChannelCount() == 2
+                                    ? "Stereo"
+                                    : track.getChannelCount() + " channels");
+        }
+        if (format != null && format.getSampleRate() > 0) parts.add(format.getSampleRate() + " Hz");
+        if (track.getBitrate() > 0) parts.add(Math.round(track.getBitrate() / 1000.0) + " kb/s");
+        int disposition = track.getDisposition();
+        if ((disposition & TrackInfo.DISPOSITION_DEFAULT) != 0) parts.add("Default");
+        if ((disposition & TrackInfo.DISPOSITION_FORCED) != 0) parts.add("Forced");
+        if ((disposition & TrackInfo.DISPOSITION_COMMENTARY) != 0) parts.add("Commentary");
+        if ((disposition & TrackInfo.DISPOSITION_HEARING_IMPAIRED) != 0)
+            parts.add("Hearing impaired");
+        if ((disposition & TrackInfo.DISPOSITION_VISUAL_IMPAIRED) != 0)
+            parts.add("Audio description");
+        return parts.isEmpty() ? trackTypeLabel(track.getTrackType()) : String.join(" · ", parts);
     }
 
     private void togglePlayback() {

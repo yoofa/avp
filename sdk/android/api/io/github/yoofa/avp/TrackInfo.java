@@ -24,12 +24,70 @@ public class TrackInfo {
     public static final int MEDIA_TRACK_TYPE_SUBTITLE = 2;
     public static final int MEDIA_TRACK_TYPE_TIMED_TEXT = 3;
 
+    // Mirrors media::TrackDisposition.
+    public static final int DISPOSITION_DEFAULT = 1 << 0;
+    public static final int DISPOSITION_FORCED = 1 << 1;
+    public static final int DISPOSITION_COMMENTARY = 1 << 2;
+    public static final int DISPOSITION_HEARING_IMPAIRED = 1 << 3;
+    public static final int DISPOSITION_VISUAL_IMPAIRED = 1 << 4;
+
     private final int trackType;
     private final int trackIndex;
     private boolean selected;
     private String mimeType;
     private String language;
     private MediaFormat format;
+    private String title;
+    private String handlerName;
+    private String codecTag;
+    private int disposition;
+    private int channelCount;
+    private long bitrate;
+    private double frameRate;
+
+    public String getTitle() {
+        return title;
+    }
+
+    public String getHandlerName() {
+        return handlerName;
+    }
+
+    public String getCodecTag() {
+        return codecTag;
+    }
+
+    public int getDisposition() {
+        return disposition;
+    }
+
+    public int getChannelCount() {
+        return channelCount;
+    }
+
+    public long getBitrate() {
+        return bitrate;
+    }
+
+    public double getFrameRate() {
+        return frameRate;
+    }
+
+    @CalledByNative
+    private void setDescription(
+            @JniType("std::string") String title,
+            @JniType("std::string") String language,
+            @JniType("std::string") String handlerName,
+            @JniType("std::string") String codecTag,
+            int disposition,
+            long bitrate) {
+        this.title = title;
+        this.language = language;
+        this.handlerName = handlerName;
+        this.codecTag = codecTag;
+        this.disposition = disposition;
+        this.bitrate = bitrate;
+    }
 
     @CalledByNative
     public TrackInfo(int trackType, int trackIndex) {
@@ -104,7 +162,8 @@ public class TrackInfo {
     }
 
     @CalledByNative
-    private void setVideoSize(int width, int height) {
+    private void setVideoFormat(int width, int height, double frameRate) {
+        this.frameRate = frameRate;
         format = new MediaFormat(MediaFormat.MEDIA_TYPE_VIDEO);
         format.setMimeType(mimeType);
         format.setWidth(width);
@@ -112,7 +171,8 @@ public class TrackInfo {
     }
 
     @CalledByNative
-    private void setAudioSampleRate(int sampleRate) {
+    private void setAudioFormat(int sampleRate, int channelCount) {
+        this.channelCount = channelCount;
         format = new MediaFormat(MediaFormat.MEDIA_TYPE_AUDIO);
         format.setMimeType(mimeType);
         format.setSampleRate(sampleRate);

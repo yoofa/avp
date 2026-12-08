@@ -42,7 +42,7 @@ class RealPlayerIntegrationTest : public testing::Test {
  protected:
   bool Wait(const std::function<bool()>& condition) {
     const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        std::chrono::steady_clock::now() + std::chrono::seconds{10};
     while (!condition()) {
       if (events->error != OK || std::chrono::steady_clock::now() >= deadline) {
         return false;
@@ -115,6 +115,29 @@ TEST_F(RealPlayerIntegrationTest, CompletionRestartPausedSeekStopAndReset) {
   EXPECT_EQ(player->Start(), INVALID_OPERATION);
   EXPECT_EQ(events->error, OK);
 }
+TEST_F(RealPlayerIntegrationTest, PublishesMp4TrackMetadata) {
+  const char* path = std::getenv("AVP_TEST_TRACK_METADATA");
+  if (!path) {
+    GTEST_SKIP() << "Set AVP_TEST_TRACK_METADATA to the tagged MP4 fixture";
+  }
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetDataSource(path, {});
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  ASSERT_EQ(player->GetTrackCount(), 2U);
+  auto first = player->GetTrackInfo(0);
+  auto second = player->GetTrackInfo(1);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(first->track_info()->description.id, 1);
+  EXPECT_EQ(first->track_info()->description.language, "eng");
+  EXPECT_EQ(first->track_info()->description.codec_tag, "avc1");
+  EXPECT_EQ(second->track_info()->description.id, 2);
+  EXPECT_EQ(second->track_info()->description.handler_name, "Alternate camera");
+}
+
 // Run with AVP_TEST_MULTI_VIDEO pointing to a video-only MP4 with two tracks.
 TEST_F(RealPlayerIntegrationTest, SelectVideoTrackBeforePlayback) {
   const char* path = std::getenv("AVP_TEST_MULTI_VIDEO");
@@ -232,8 +255,9 @@ TEST_F(RealPlayerIntegrationTest, RapidSeeksRenderLatestTargetAndResume) {
 #if defined(AVE_LINUX) && !defined(AVE_ANDROID)
 TEST_F(RealPlayerIntegrationTest, HlsPlaysAcrossSegmentsAndSeeksBack) {
   const char* url = std::getenv("AVP_TEST_HLS_URL");
-  if (!url)
+  if (!url) {
     GTEST_SKIP() << "Set AVP_TEST_HLS_URL to a local HLS fixture";
+  }
   auto sink = std::make_shared<VideoCounter>();
   player = Player::Builder()
                .setHttpProvider(std::make_shared<base::net::CurlHttpProvider>())

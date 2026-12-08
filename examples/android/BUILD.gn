@@ -62,6 +62,7 @@ if (is_android) {
       "java/io/github/yoofa/avpdemo/PlayerActivity.java",
       "java/io/github/yoofa/avpdemo/SettingsActivity.java",
       "java/io/github/yoofa/avpdemo/StorageUtils.java",
+      "java/io/github/yoofa/avpdemo/TrackHandlerNames.java",
     ]
 
     resources_package = "io.github.yoofa.avpdemo"

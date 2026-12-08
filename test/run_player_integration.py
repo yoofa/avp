@@ -49,7 +49,8 @@ def run_host(args, fixtures):
     make_video(seek_mp4, 8)
     ffmpeg("-i", single, "-map", "0:v", "-map", "0:v", "-c:v:0", "copy",
            "-filter:v:1", "scale=480:270", "-c:v:1", "libx264",
-           "-threads:v:1", "1", multi)
+           "-threads:v:1", "1", "-metadata:s:v:0", "language=eng",
+           "-metadata:s:v:1", "handler_name=Alternate camera", multi)
     ffmpeg("-i", seek_mp4, "-c", "copy", seek_mkv)
     ffmpeg("-i", seek_mp4, "-c", "copy", "-movflags",
            "+empty_moov+frag_keyframe+default_base_moof", seek_fragmented)
@@ -60,7 +61,7 @@ def run_host(args, fixtures):
 
     env = os.environ.copy()
     env.update(AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
-               AVP_TEST_SEEK_VIDEO=str(seek_mp4))
+               AVP_TEST_SEEK_VIDEO=str(seek_mp4), AVP_TEST_TRACK_METADATA=str(multi))
     print("\n=== MP4 playback ===", flush=True)
     run(binary, env=env, timeout=120)
     print("\n=== Matroska seek ===", flush=True)
