@@ -47,6 +47,12 @@ def run_host(args, fixtures):
     seek_mkv = fixtures / "seek.mkv"
     subtitles = fixtures / "captions.srt"
     subtitles.write_text("1\n00:00:00,000 --> 00:00:01,000\nEmbedded caption\n\n2\n00:00:03,000 --> 00:00:07,500\nLater caption\n", encoding="utf-8")
+    (fixtures / "captions.ttml").write_text(
+        '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter"'
+        ' ttp:frameRate="25" ttp:tickRate="1000"><body><div>'
+        '<p begin="0f" end="1000t">Embedded caption</p>'
+        '<p begin="00:00:03:00" dur="4500t">Later caption</p>'
+        '</div></body></tt>', encoding="utf-8")
     make_video(single, 2)
     make_video(seek_mp4, 8)
     ffmpeg("-i", single, "-map", "0:v", "-map", "0:v", "-c:v:0", "copy",
@@ -86,8 +92,11 @@ def run_host(args, fixtures):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            env["AVP_TEST_SUBTITLE_URL"] = f"http://127.0.0.1:{server.server_port}/captions.srt"
-            run(binary, "--gtest_filter=*ExternalHttpSubRip*", env=env, timeout=30)
+            for extension in ("srt", "ttml"):
+                env["AVP_TEST_SUBTITLE_URL"] = (
+                    f"http://127.0.0.1:{server.server_port}/captions.{extension}"
+                )
+                run(binary, "--gtest_filter=*ExternalHttpSubtitle*", env=env, timeout=30)
             for playlist in ("fmp4", "ts"):
                 print(f"\n=== HLS ({playlist}) ===", flush=True)
                 env["AVP_TEST_HLS_URL"] = f"http://127.0.0.1:{server.server_port}/{playlist}.m3u8"

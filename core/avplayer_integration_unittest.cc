@@ -351,7 +351,7 @@ TEST_F(RealPlayerIntegrationTest, RapidSeeksRenderLatestTargetAndResume) {
 }
 
 #if defined(AVE_LINUX) && !defined(AVE_ANDROID)
-TEST_F(RealPlayerIntegrationTest, ExternalHttpSubRipDuringPause) {
+TEST_F(RealPlayerIntegrationTest, ExternalHttpSubtitleDuringPause) {
   const char* url = std::getenv("AVP_TEST_SUBTITLE_URL");
   const char* video = std::getenv("AVP_TEST_SEEK_VIDEO");
   if (!url || !video) {
@@ -360,11 +360,15 @@ TEST_F(RealPlayerIntegrationTest, ExternalHttpSubRipDuringPause) {
   class Output final : public SubtitleOutput {
    public:
     void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
-      visible = group->cues.size() == 1 &&
-                std::get<std::string>(group->cues.front()->content) ==
-                    "Embedded caption";
+      const auto text =
+          group->cues.size() == 1
+              ? std::get<std::string>(group->cues.front()->content)
+              : "";
+      visible = text == "Embedded caption" ? 1
+                : text == "Later caption"  ? 2
+                                           : 0;
     }
-    std::atomic<bool> visible{false};
+    std::atomic<int> visible{0};
   };
   auto output = std::make_shared<Output>();
   player = Player::Builder()
@@ -385,7 +389,11 @@ TEST_F(RealPlayerIntegrationTest, ExternalHttpSubRipDuringPause) {
   ASSERT_GE(id, 0);
   ASSERT_TRUE(Wait([&] { return player->GetTrackCount() == 2U; }));
   ASSERT_EQ(player->SelectTrack(id, true), OK);
-  EXPECT_TRUE(output->visible);
+  EXPECT_EQ(output->visible, 1);
+  ASSERT_EQ(player->SeekTo(6000), OK);
+  ASSERT_TRUE(Wait([&] { return events->seek == 1 && output->visible == 2; }));
+  ASSERT_EQ(player->SeekTo(500), OK);
+  ASSERT_TRUE(Wait([&] { return events->seek == 2 && output->visible == 1; }));
   ASSERT_EQ(player->RemoveSubtitleSource(id), OK);
   ASSERT_TRUE(
       Wait([&] { return !output->visible && player->GetTrackCount() == 1U; }));

@@ -88,7 +88,7 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | External SRT | UTF-8, optional BOM, CRLF/LF, multiline and overlapping cues. Full timing index supports forward and backward seeks. |
 | Embedded SubRip | Matroska UTF-8 blocks and timestamped SubRip packets from the FFmpeg demuxer. Selecting an embedded track drains packets already queued by the demuxer. Unselected tracks retain up to 256 recent packets each. Previously delivered cues remain in the player timeline. Matroska can also recover unseen spanning blocks when CueDuration and CueRelativePosition are present. Other inputs can miss an unseen cue which began before the seek point. |
 | Matroska ASS/SSA and VobSub | The Matroska demuxer publishes track metadata and raw subtitle packets. |
-| External TTML/IMSC1 and MP4 `stpp` | UTF-8 timed paragraphs, line breaks, overlapping cues, and percentage-based regions with vertical placement. MP4 cues are clipped to each sample's presentation interval. Supports clock times and h/m/s/ms offsets. Dynamic span timing, style rendering, and frame or tick offsets remain pending. |
+| External TTML/IMSC1 and MP4 `stpp` | UTF-8 timed paragraphs, line breaks, overlapping cues, and percentage-based regions with vertical placement. MP4 cues are clipped to each sample's presentation interval. Supports TTML media time, including clock expressions with frames and subframes and h/m/s/ms/f/t offsets. Dynamic span timing, style rendering, SMPTE timecodes and wall-clock timing remain pending. |
 | MP4 `tx3g` and `wvtt` | Plain UTF-8 cue text using sample timestamps and durations. Boxed WebVTT carries multiple cues and supports percentage-based cue placement and sizing. The indexed subtitle track can seek independently from audio and video. Text styles and tx3g placement remain pending. |
 | External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. External WebVTT supports percentage-based `line`, `position`, and `size`, with cue box anchors. Regions, line-number placement, vertical text, inline style, and timed spans remain pending. |
 | Blu-ray PGS (.sup and Matroska) | Native C++ decoding with or without FFmpeg. Assembles display sets from packets and supports palette alpha, multiple rectangles, source-object cropping and clear events. Matroska seek recovery uses cue positions and replays up to 64 preceding packets per track. Files without suitable cues may recover only at the next self-contained display set. |
@@ -115,7 +115,7 @@ and ordered bitmap cues can also carry future libass output.
 
 1. Extend Matroska PGS recovery for files without subtitle cue positions and
    verify seek across split display sets in real-world files.
-2. Add styled SRT, WebVTT and MP4 `tx3g`, and extend TTML/IMSC1 with styling and frame/tick timing.
+2. Add styled SRT, WebVTT and MP4 `tx3g`, and extend TTML/IMSC1 with styling.
    Reuse text and layout handling across external files, MKV/WebM, and
    MP4 `wvtt`/`stpp`. Add ASS/SSA rendering, including Matroska font
    attachments and animation, through a separate libass integration.
@@ -147,7 +147,7 @@ autoninja -C out/Android_Release_arm64
 python3 avp/test/run_player_integration.py android --out out/Debug_arm64 --mode overlay
 ```
 
-The host integration suite also downloads an external SRT from a local HTTP server, adds it while paused, selects it, and removes it.
+The host integration suite tests both SRT and TTML from a local HTTP server. It adds and selects each track while paused, seeks forward and backward, then verifies that removing the track clears the caption.
 
 The Android test plays a black video on a SurfaceView, selects embedded text
 while paused, and reads the composed display pixels before and after deselection.
