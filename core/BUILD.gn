@@ -30,6 +30,8 @@ ave_library("message_def") {
 
 ave_library("avplayer") {
   sources = [
+    "avp_subtitle_decoder.cc",
+    "avp_subtitle_decoder.h",
     "avplayer.cc",
     "avplayer.h",
     "boost/sml.hpp",
@@ -48,13 +50,19 @@ ave_library("avplayer") {
     "//base:byte_utils",
     "//base:logging",
     "//base:utils",
+    "//base/data_source:file_source",
+    "//base/data_source:http_source",
     "//base/system:ave_export",
     "//media/audio",
     "//media/codec",
     "//media/foundation:media_utils",
+    "//media/subtitle",
     "//media/video:video_render",
   ]
 
+  if (enable_ffmpeg) {
+    defines = [ "AVE_SUBTITLE_PGS" ]
+  }
   cflags = [ "-Wno-multichar" ]
 }
 
@@ -132,8 +140,6 @@ ave_library("avp_decoder") {
     "avp_decoder_factory.h",
     "avp_passthrough_decoder.cc",
     "avp_passthrough_decoder.h",
-    "avp_subtitle_decoder.cc",
-    "avp_subtitle_decoder.h",
     "avp_tunnel_decoder.cc",
     "avp_tunnel_decoder.h",
   ]
@@ -256,6 +262,13 @@ executable("player_integration_unittests") {
     "//test:test_main",
     "//test:test_support",
   ]
+  if (enable_ffmpeg) {
+    deps += [
+      "//base/data_source:file_source",
+      "//media/modules/demuxer/ffmpeg:ffmpeg_demuxer_factory",
+    ]
+    defines = [ "AVE_TEST_FFMPEG_DEMUXER" ]
+  }
   if (is_linux) {
     deps += [ "//base/net:curl_http" ]
   }

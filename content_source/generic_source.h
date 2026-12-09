@@ -73,11 +73,6 @@ class GenericSource : public Handler, public ContentSource {
  private:
   enum {
     kWhatPrepare,
-    kWhatFetchSubtitleData,
-    kWhatFetchTimedTextData,
-    kWhatSendSubtitleData,
-    kWhatSendGlobalTimedTextData,
-    kWhatSendTimedTextData,
     kWhatPollBuffering,
     kWhatSeek,
     kWhatSelectTrack,
@@ -102,6 +97,7 @@ class GenericSource : public Handler, public ContentSource {
                       SeekMode seek_mode = SeekMode::SEEK_PREVIOUS_SYNC,
                       int64_t* first_pts_us = nullptr) REQUIRES(lock_);
   status_t OnSelectTrack(size_t track_index, bool select) REQUIRES(lock_);
+  void ReadQueuedSubtitles() REQUIRES(lock_);
   status_t DoSeek(int64_t seek_time_us, SeekMode mode) REQUIRES(lock_);
 
   void SchedulePollBuffering() REQUIRES(lock_);
@@ -114,8 +110,8 @@ class GenericSource : public Handler, public ContentSource {
   void NotifyBuffering(int32_t percentage) REQUIRES(lock_);
 
   struct Track {
-    size_t index;
-    MediaType media_type;
+    size_t index = 0;
+    MediaType media_type = MediaType::UNKNOWN;
     std::shared_ptr<MediaSource> source;
     std::shared_ptr<PacketSource> packet_source;
   };
@@ -135,9 +131,8 @@ class GenericSource : public Handler, public ContentSource {
   std::vector<std::shared_ptr<MediaSource>> sources_ GUARDED_BY(lock_);
   // selected track indices
   Track audio_track_ GUARDED_BY(lock_);
-  Track video_track_ GUARDED_BY(lock_);
   Track subtitle_track_ GUARDED_BY(lock_);
-  Track timed_text_track_ GUARDED_BY(lock_);
+  Track video_track_ GUARDED_BY(lock_);
 
   int64_t audio_last_dequeue_time_us_ GUARDED_BY(lock_);
   int64_t video_last_dequeue_time_us_ GUARDED_BY(lock_);

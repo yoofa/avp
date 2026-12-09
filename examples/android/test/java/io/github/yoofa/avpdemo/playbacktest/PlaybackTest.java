@@ -50,13 +50,152 @@ public final class PlaybackTest extends Instrumentation {
             int count = Integer.parseInt(arguments.getString("seeks"));
             File fixture =
                     new File(getTargetContext().getCacheDir(), arguments.getString("fixture"));
-            exercisePlayer(fixture, offload, count, result);
+            if ("overlay".equals(arguments.getString("mode"))) exerciseOverlay(fixture);
+            else exercisePlayer(fixture, offload, count, result);
             result.putString("avp_result", "complete");
             finish(Activity.RESULT_OK, result);
         } catch (Exception | AssertionError error) {
             result.putString("avp_result", "FAIL");
             result.putString("stream", "\n" + Log.getStackTraceString(error));
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    // A private display exercises SurfaceView composition without taking the user's screen.
+    private void exerciseOverlay(File fixture) throws InterruptedException {
+        int width = 640;
+        int height = 360;
+        android.hardware.display.DisplayManager manager =
+                getTargetContext().getSystemService(android.hardware.display.DisplayManager.class);
+        HandlerThread images = new HandlerThread("SubtitleDisplay");
+        images.start();
+        AtomicInteger whitePixels = new AtomicInteger(-1);
+        try (ImageReader reader =
+                ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 3)) {
+            reader.setOnImageAvailableListener(
+                    r -> {
+                        try (Image image = r.acquireLatestImage()) {
+                            if (image == null) return;
+                            Image.Plane plane = image.getPlanes()[0];
+                            java.nio.ByteBuffer data = plane.getBuffer();
+                            int pixels = 0;
+                            for (int y = height * 83 / 100; y < height * 96 / 100; y++)
+                                for (int x = width / 4; x < width * 3 / 4; x++) {
+                                    int n = y * plane.getRowStride() + x * plane.getPixelStride();
+                                    if ((data.get(n) & 255) > 220
+                                            && (data.get(n + 1) & 255) > 220
+                                            && (data.get(n + 2) & 255) > 220) pixels++;
+                                }
+                            whitePixels.set(pixels);
+                        }
+                    },
+                    new Handler(images.getLooper()));
+            android.hardware.display.VirtualDisplay display =
+                    manager.createVirtualDisplay(
+                            "AVP subtitle test",
+                            width,
+                            height,
+                            160,
+                            reader.getSurface(),
+                            android.hardware.display.DisplayManager
+                                            .VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                                    | android.hardware.display.DisplayManager
+                                            .VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
+            if (display == null) throw new AssertionError("Cannot create private display");
+            AvpPlayer player = new AvpPlayer.Builder(getTargetContext()).build();
+            android.app.Presentation[] window = new android.app.Presentation[1];
+            try {
+                player.setOnPreparedListener(p -> prepared.set(true));
+                player.setOnErrorListener(
+                        (p, e) -> {
+                            playerError.set(e);
+                            return true;
+                        });
+                java.util.concurrent.CountDownLatch surfaceReady =
+                        new java.util.concurrent.CountDownLatch(1);
+                runOnMainSync(
+                        () -> {
+                            window[0] =
+                                    new android.app.Presentation(
+                                            getTargetContext(), display.getDisplay());
+                            android.content.Context context = window[0].getContext();
+                            android.widget.FrameLayout root =
+                                    new android.widget.FrameLayout(context);
+                            android.view.SurfaceView surface =
+                                    new android.view.SurfaceView(context);
+                            io.github.yoofa.avp.SubtitleView view =
+                                    new io.github.yoofa.avp.SubtitleView(context, null);
+                            root.addView(
+                                    surface, new android.widget.FrameLayout.LayoutParams(-1, -1));
+                            root.addView(view, new android.widget.FrameLayout.LayoutParams(-1, -1));
+                            root.setBackgroundColor(android.graphics.Color.BLACK);
+                            window[0].setContentView(root);
+                            android.view.Window w = window[0].getWindow();
+                            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                            w.getDecorView()
+                                    .setSystemUiVisibility(
+                                            android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                                                    | android.view.View
+                                                            .SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                                    | android.view.View
+                                                            .SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                            player.setSubtitleOutput(view);
+                            surface.getHolder()
+                                    .addCallback(
+                                            new android.view.SurfaceHolder.Callback() {
+                                                @Override
+                                                public void surfaceCreated(
+                                                        android.view.SurfaceHolder holder) {
+                                                    player.setSurface(holder.getSurface());
+                                                    surfaceReady.countDown();
+                                                }
+
+                                                @Override
+                                                public void surfaceChanged(
+                                                        android.view.SurfaceHolder holder,
+                                                        int format,
+                                                        int w,
+                                                        int h) {}
+
+                                                @Override
+                                                public void surfaceDestroyed(
+                                                        android.view.SurfaceHolder holder) {}
+                                            });
+                            window[0].show();
+                        });
+                if (!surfaceReady.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new AssertionError("Missing surface");
+                player.setDataSource(fixture.getPath());
+                player.prepare();
+                await("prepared", player, prepared::get);
+                player.start();
+                await(
+                        "black video with advancing clock",
+                        player,
+                        () -> player.getCurrentPosition() > 250 && whitePixels.get() == 0);
+                player.pause();
+                await("pause", player, () -> !player.isPlaying());
+                if (!player.trySelectTrack(1, true))
+                    throw new AssertionError("Select embedded subtitle");
+                await(
+                        "visible glyphs over paused SurfaceView",
+                        player,
+                        () -> whitePixels.get() > 30);
+                if (!player.trySelectTrack(1, false)) throw new AssertionError("Deselect subtitle");
+                await("cleared glyphs", player, () -> whitePixels.get() == 0);
+            } finally {
+                runOnMainSync(
+                        () -> {
+                            player.setSubtitleOutput(null);
+                            if (window[0] != null) window[0].dismiss();
+                        });
+                player.release();
+                display.release();
+                reader.setOnImageAvailableListener(null, null);
+            }
+        } finally {
+            images.quitSafely();
+            images.join();
         }
     }
 

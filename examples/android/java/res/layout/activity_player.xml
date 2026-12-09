@@ -11,6 +11,11 @@
         android:layout_height="match_parent"
         android:layout_gravity="center" />
 
+    <io.github.yoofa.avp.SubtitleView
+        android:id="@+id/subtitleView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <LinearLayout
         android:id="@+id/playerStats"
         android:layout_width="wrap_content"

@@ -24,7 +24,7 @@ namespace player {
  * @brief Factory for creating different types of decoders
  *
  * This factory creates the appropriate decoder based on the media format
- * and playback requirements (normal, passthrough, tunnel, subtitle).
+ * and playback requirements (normal, passthrough, tunnel).
  */
 class AVPDecoderFactory {
  public:
@@ -32,7 +32,6 @@ class AVPDecoderFactory {
     DECODER_NORMAL,       // Regular software/hardware decoder
     DECODER_PASSTHROUGH,  // Audio passthrough decoder
     DECODER_TUNNEL,       // Hardware tunnel decoder
-    DECODER_SUBTITLE,     // Subtitle decoder
   };
 
   /**

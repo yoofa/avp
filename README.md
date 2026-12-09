@@ -68,3 +68,7 @@ ninja -C out/Default player_unittests aac_offload_unittests
 ./out/Default/player_unittests
 ./out/Default/aac_offload_unittests
 ```
+
+## Subtitles
+
+See [subtitle formats, SDK examples and tests](docs/subtitles.md).

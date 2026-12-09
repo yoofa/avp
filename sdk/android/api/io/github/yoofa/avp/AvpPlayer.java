@@ -47,7 +47,7 @@ public class AvpPlayer {
         System.loadLibrary("avp_android");
     }
 
-    private long nativePlayer;
+    private volatile long nativePlayer;
     private @Nullable OnPreparedListener onPreparedListener;
     private @Nullable OnCompletionListener onCompletionListener;
     private @Nullable OnErrorListener onErrorListener;
@@ -303,8 +303,19 @@ public class AvpPlayer {
     /** Release all native resources. The player cannot be used after this. */
     public void release() {
         if (nativePlayer != 0) {
-            AvpPlayerJni.get().release(nativePlayer);
+            long releasing = nativePlayer;
             nativePlayer = 0;
+            AvpPlayerJni.get().release(releasing);
+            subtitleRegistration++;
+            subtitleHandler.removeCallbacksAndMessages(null);
+            SubtitleOutput previous = subtitleOutput;
+            subtitleOutput = null;
+            subtitleTrackListener = null;
+            if (previous != null) {
+                if (android.os.Looper.myLooper() == subtitleHandler.getLooper())
+                    previous.onCues(new SubtitleCueGroup(0, 0, 0));
+                else subtitleHandler.post(() -> previous.onCues(new SubtitleCueGroup(0, 0, 0)));
+            }
         }
     }
 
@@ -393,6 +404,102 @@ public class AvpPlayer {
     public void setVolume(float leftVolume, float rightVolume) {
         checkNotReleased();
         AvpPlayerJni.get().setVolume(nativePlayer, leftVolume, rightVolume);
+    }
+
+    private final android.os.Handler subtitleHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private SubtitleOutput subtitleOutput;
+    private long subtitleRegistration;
+    private long subtitleSequence;
+    private long subtitleGeneration;
+
+    /** Main-thread API. An empty group clears the previous output immediately. */
+    public void setSubtitleOutput(@Nullable SubtitleOutput output) {
+        checkNotReleased();
+        if (android.os.Looper.myLooper() != subtitleHandler.getLooper())
+            throw new IllegalStateException("Main thread required");
+        SubtitleOutput previous = subtitleOutput;
+        subtitleOutput = output;
+        subtitleSequence = 0;
+        subtitleGeneration = 0;
+        AvpPlayerJni.get()
+                .setSubtitleOutput(nativePlayer, output == null ? 0 : ++subtitleRegistration);
+        if (previous != null) previous.onCues(new SubtitleCueGroup(0, 0, 0));
+    }
+
+    @CalledByNative
+    private void onNativeCues(long registration, SubtitleCueGroup group) {
+        subtitleHandler.removeCallbacksAndMessages(SubtitleCueGroup.class);
+        subtitleHandler.postAtTime(
+                () -> {
+                    if (nativePlayer != 0
+                            && registration == subtitleRegistration
+                            && subtitleOutput != null
+                            && group.generation >= subtitleGeneration
+                            && group.sequence > subtitleSequence) {
+                        subtitleGeneration = group.generation;
+                        subtitleSequence = group.sequence;
+                        subtitleOutput.onCues(group);
+                    }
+                },
+                SubtitleCueGroup.class,
+                android.os.SystemClock.uptimeMillis());
+    }
+
+    public interface SubtitleTrackListener {
+        void onTracksChanged();
+
+        void onSubtitleError(int requestId, int status);
+    }
+
+    private SubtitleTrackListener subtitleTrackListener;
+
+    public void setSubtitleTrackListener(SubtitleTrackListener listener) {
+        subtitleTrackListener = listener;
+    }
+
+    @CalledByNative
+    private void onNativeSubtitleTrack(int id, int status) {
+        subtitleHandler.post(
+                () -> {
+                    if (nativePlayer == 0 || subtitleTrackListener == null) return;
+                    if (status == 0) subtitleTrackListener.onTracksChanged();
+                    else subtitleTrackListener.onSubtitleError(id, status);
+                });
+    }
+
+    public int addSubtitleSource(String path) {
+        checkNotReleased();
+        return AvpPlayerJni.get().addSubtitleSource(nativePlayer, path, -1, 0, -1);
+    }
+
+    /** The native player duplicates the descriptor before returning. */
+    public int addSubtitleSource(String title, android.content.res.AssetFileDescriptor fd) {
+        checkNotReleased();
+        return AvpPlayerJni.get()
+                .addSubtitleSource(
+                        nativePlayer,
+                        title,
+                        fd.getParcelFileDescriptor().getFd(),
+                        fd.getStartOffset(),
+                        fd.getLength());
+    }
+
+    public int removeSubtitleSource(int id) {
+        checkNotReleased();
+        return AvpPlayerJni.get().removeSubtitleSource(nativePlayer, id);
+    }
+
+    public int setSubtitleViewport(
+            int width, int height, float left, float top, float right, float bottom) {
+        checkNotReleased();
+        return AvpPlayerJni.get()
+                .setSubtitleViewport(nativePlayer, width, height, left, top, right, bottom);
+    }
+
+    public int setSubtitleDelay(long microseconds) {
+        checkNotReleased();
+        return AvpPlayerJni.get().setSubtitleDelay(nativePlayer, microseconds);
     }
 
     // --- Track management ---
@@ -697,6 +804,22 @@ public class AvpPlayer {
         float getPlaybackRate(long nativeAvpPlayerJni);
 
         void setVolume(long nativeAvpPlayerJni, float leftVolume, float rightVolume);
+
+        int addSubtitleSource(
+                long nativeAvpPlayerJni,
+                @JniType("std::string") String name,
+                int fd,
+                long offset,
+                long length);
+
+        int removeSubtitleSource(long nativeAvpPlayerJni, int id);
+
+        int setSubtitleViewport(
+                long nativeAvpPlayerJni, int w, int h, float l, float t, float r, float b);
+
+        int setSubtitleDelay(long nativeAvpPlayerJni, long delay);
+
+        void setSubtitleOutput(long nativeAvpPlayerJni, long registration);
 
         int getTrackCount(long nativeAvpPlayerJni);
 

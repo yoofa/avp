@@ -37,7 +37,7 @@ std::shared_ptr<Player> Player::Builder::build() {
 
   // Create AvPlayer instance and cast it to Player
   auto player = std::make_shared<AvPlayer>(
-      std::move(content_source_factory_), std::move(demuxer_factory_),
+      std::move(content_source_factory_), http_provider_,
       std::move(codec_factory_), std::move(audio_device_), sync_enabled_,
       passthrough_policy_, audio_only_, tunnel_playback_config_,
       audio_session_id_);

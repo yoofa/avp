@@ -171,8 +171,9 @@ void AVPRender::LogNextSeekFrame(int64_t seek_id) {
   pending_seek_log_id_ = seek_id;
 }
 
-void AVPRender::PreviewOneFrame() {
+void AVPRender::PreviewOneFrame(std::shared_ptr<media::Message> presented) {
   std::scoped_lock lock(mutex_);
+  preview_presented_ = std::move(presented);
   preview_ = true;
   paused_ = false;
   if (!frame_queue_.empty()) {
@@ -308,7 +309,7 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
         clock_us == kUnanchoredClock &&
         avsync_controller_->GetClockType() ==
             IAVSyncController::ClockType::kAudio &&
-        !(frame->meta()->eos() && frame->size() == 0)) {
+        (!frame->meta()->eos() || frame->size() != 0)) {
       ScheduleNextFrame(kWaitForAudioClockUs);
       return;
     }
@@ -370,6 +371,9 @@ void AVPRender::OnRenderTask(int64_t update_generation) {
     }
   }
   if (preview_ && consumed) {
+    if (auto done = std::move(preview_presented_)) {
+      done->post();
+    }
     preview_ = false;
     paused_ = true;
     return;
@@ -392,7 +396,7 @@ void AVPRender::ConsumeFrame(bool establish_video_clock) {
   const auto& frame = entry.frame;
   const bool rendered = ReleaseFrame(entry, true);
   const bool rendered_sample =
-      rendered && !(frame->meta()->eos() && frame->size() == 0);
+      rendered && (!frame->meta()->eos() || frame->size() != 0);
   if (establish_video_clock && rendered_sample &&
       frame->meta()->stream_type() == media::MediaType::VIDEO &&
       frame->meta()->pts().IsFinite()) {

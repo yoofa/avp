@@ -42,18 +42,21 @@ using ave::media::Handler;
 using ave::media::Looper;
 using ave::media::Message;
 
+class AVPSubtitleDecoder;
+
 AVE_EXPORT class AvPlayer : public Player, public Handler {
  public:
   explicit AvPlayer(
       std::shared_ptr<ContentSourceFactory> content_source_factory,
-      std::shared_ptr<media::DemuxerFactory> demuxer_factory,
+      std::shared_ptr<base::net::HTTPProvider> http_provider,
       std::shared_ptr<CodecFactory> codec_factory,
       std::shared_ptr<AudioDevice> audio_device,
       bool sync_enabled,
       AudioPassthroughPolicy passthrough_policy,
       bool audio_only,
       TunnelPlaybackConfig tunnel_playback_config = TunnelPlaybackConfig::OFF,
-      int32_t audio_session_id = 0);
+      int32_t audio_session_id = 0,
+      std::shared_ptr<AVSyncControllerImpl> clock = nullptr);
 
   ~AvPlayer() override;
 
@@ -104,11 +107,18 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   using State = PlayerState;
   PlayerState GetState() const override { return public_state_.load(); }
 
+  // Returns a reserved track ID, or a negative status. Loading is asynchronous.
+  using Player::AddSubtitleSource;
+  int32_t AddSubtitleSource(std::string name,
+                            std::shared_ptr<DataSource> data) override;
+  status_t RemoveSubtitleSource(int32_t id) override;
+  status_t SetSubtitleOutput(std::shared_ptr<SubtitleOutput> output) override;
+  status_t SetSubtitleViewport(SubtitleViewport viewport) override;
+  status_t SetSubtitleDelay(int64_t delay_us) override;
   using Player::GetTrackInfo;
   size_t GetTrackCount() const override;
-  std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
-      size_t index,
-      bool* selected) const override;
+  std::shared_ptr<ave::media::MediaMeta>
+  GetTrackInfo(size_t index, bool* selected, int32_t* track_id) const override;
   status_t SelectTrack(size_t index, bool select) override;
 
  protected:
@@ -214,6 +224,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
     struct Track {
       std::shared_ptr<MediaMeta> info;
       bool selected;
+      int32_t id;
     };
     status_t duration_status = INVALID_OPERATION;
     int64_t duration_us = 0;
@@ -224,8 +235,8 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   mutable std::mutex snapshot_mutex_;
   QueryMetadata query_metadata_;
   std::unique_ptr<base::TaskRunnerFactory> task_runner_factory_;
+  std::unique_ptr<AVPSubtitleDecoder> subtitles_;
   std::shared_ptr<ContentSourceFactory> content_source_factory_;
-  std::shared_ptr<media::DemuxerFactory> demuxer_factory_;
   std::shared_ptr<CodecFactory> codec_factory_;
   std::shared_ptr<AudioDevice> audio_device_;
   std::shared_ptr<Looper> player_looper_;

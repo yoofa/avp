@@ -68,6 +68,7 @@ public class PlayerActivity extends AppCompatActivity {
 
     // Player ownership and UI state are confined to the main thread.
     private AvpPlayer player;
+    private final java.util.Set<Integer> externalSubtitles = new java.util.HashSet<>();
     private PlaybackSettings settings;
     private boolean audioOnly;
     private boolean prepared;
@@ -109,6 +110,8 @@ public class PlayerActivity extends AppCompatActivity {
         setContentView(R.layout.activity_player);
         root = findViewById(R.id.playerRoot);
         surfaceView = findViewById(R.id.surfaceView);
+        surfaceView.addOnLayoutChangeListener(
+                (view, l, t, r, b, ol, ot, or, ob) -> updateSubtitleViewport());
         controls = findViewById(R.id.controlsOverlay);
         title = findViewById(R.id.tvTitle);
         status = findViewById(R.id.playerStatus);
@@ -164,6 +167,7 @@ public class PlayerActivity extends AppCompatActivity {
         setControlsVisible(!controlsLocked);
         root.addOnLayoutChangeListener(
                 (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    updateSubtitleViewport();
                     if (prepared && (r - l != oldR - oldL || b - t != oldB - oldT)) {
                         resizeSurface(player.getVideoWidth(), player.getVideoHeight());
                     }
@@ -216,6 +220,19 @@ public class PlayerActivity extends AppCompatActivity {
         return name == null ? path : name;
     }
 
+    private void updateSubtitleViewport() {
+        if (player == null || root.getWidth() <= 0 || root.getHeight() <= 0) return;
+        boolean hasVideoRect =
+                surfaceView.getVisibility() == View.VISIBLE
+                        && surfaceView.getWidth() > 0
+                        && surfaceView.getHeight() > 0;
+        int left = hasVideoRect ? surfaceView.getLeft() : 0;
+        int top = hasVideoRect ? surfaceView.getTop() : 0;
+        int right = hasVideoRect ? surfaceView.getRight() : root.getWidth();
+        int bottom = hasVideoRect ? surfaceView.getBottom() : root.getHeight();
+        player.setSubtitleViewport(root.getWidth(), root.getHeight(), left, top, right, bottom);
+    }
+
     private void open(Uri uri, String path, Surface surface) {
         status.setText(R.string.preparing);
         findViewById(R.id.playerLoading).setVisibility(View.VISIBLE);
@@ -228,6 +245,27 @@ public class PlayerActivity extends AppCompatActivity {
                     .setAudioOnly(audioOnly);
             AvpPlayer opening = builder.build();
             player = opening;
+            externalSubtitles.clear();
+            opening.setSubtitleTrackListener(
+                    new AvpPlayer.SubtitleTrackListener() {
+                        @Override
+                        public void onTracksChanged() {
+                            if (player == opening) updateTrackButtons();
+                        }
+
+                        @Override
+                        public void onSubtitleError(int id, int status) {
+                            if (player == opening)
+                                Toast.makeText(
+                                                PlayerActivity.this,
+                                                "Could not load subtitle (" + status + ")",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                        }
+                    });
+            opening.setSubtitleOutput(
+                    (io.github.yoofa.avp.SubtitleView) findViewById(R.id.subtitleView));
+            updateSubtitleViewport();
             AveConfig.setSeekLogsEnabled(settings.seekLogsEnabled());
             if (uri != null) {
                 try (AssetFileDescriptor file =
@@ -525,10 +563,30 @@ public class PlayerActivity extends AppCompatActivity {
         return -1;
     }
 
+    private void addSubtitle() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint("/storage/…/subtitles.srt");
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Add subtitle")
+                .setView(input)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(
+                        "Add",
+                        (dialog, which) -> {
+                            if (player == null) return;
+                            String path = input.getText().toString().trim();
+                            if (path.isEmpty()) return;
+                            int id = player.addSubtitleSource(path);
+                            if (id >= 0) externalSubtitles.add(id);
+                        })
+                .show();
+    }
+
     private void showTracks(int type) {
         if (!prepared) return;
         List<TrackInfo> tracks = getTracks(type);
-        if (tracks.size() < 2) return;
+        if (tracks.size() < 2 && type != TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE) return;
         String title =
                 type == TrackInfo.MEDIA_TRACK_TYPE_VIDEO
                         ? "Video"
@@ -537,14 +595,47 @@ public class PlayerActivity extends AppCompatActivity {
                 new MaterialAlertDialogBuilder(this)
                         .setTitle(title)
                         .setNegativeButton("Close", null);
-        if (type == TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE || timeline.getMax() == 0) {
+        if (type == TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE) {
+            String[] labels = new String[tracks.size() + 1];
+            labels[0] = "Off";
+            int selected = 0;
+            for (int i = 0; i < tracks.size(); i++) {
+                labels[i + 1] = trackLabel(tracks.get(i));
+                if (tracks.get(i).isSelected()) selected = i + 1;
+            }
+            dialog.setNeutralButton("Add subtitle", (window, which) -> addSubtitle());
+            if (selected > 0
+                    && externalSubtitles.contains(tracks.get(selected - 1).getTrackIndex())) {
+                int id = tracks.get(selected - 1).getTrackIndex();
+                dialog.setPositiveButton(
+                        "Remove",
+                        (window, which) -> {
+                            player.removeSubtitleSource(id);
+                            externalSubtitles.remove(id);
+                        });
+            }
+            final int current = selected;
+            dialog.setSingleChoiceItems(
+                    labels,
+                    selected,
+                    (window, choice) -> {
+                        if (choice != current) {
+                            int id =
+                                    tracks.get((choice == 0 ? current : choice) - 1)
+                                            .getTrackIndex();
+                            if (!player.trySelectTrack(id, choice != 0))
+                                Toast.makeText(
+                                                this,
+                                                "Subtitle track unavailable",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                        }
+                        window.dismiss();
+                    });
+        } else if (timeline.getMax() == 0) {
             StringBuilder details = new StringBuilder();
             for (TrackInfo track : tracks) details.append(trackLabel(track)).append('\n');
-            if (type == TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE) {
-                details.append("\nSubtitle output is unavailable in this build.");
-            } else {
-                details.append("\nTrack selection requires a seekable source.");
-            }
+            details.append("\nTrack selection requires a seekable source.");
             dialog.setMessage(details.toString().trim());
         } else {
             String[] labels = new String[tracks.size()];
@@ -568,7 +659,7 @@ public class PlayerActivity extends AppCompatActivity {
     private void updateTrackButtons() {
         boolean video = !audioOnly && getTracks(TrackInfo.MEDIA_TRACK_TYPE_VIDEO).size() > 1;
         boolean audio = getTracks(TrackInfo.MEDIA_TRACK_TYPE_AUDIO).size() > 1;
-        boolean subtitles = getTracks(TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE).size() > 1;
+        boolean subtitles = prepared && !audioOnly;
         findViewById(R.id.btnVideoTrack).setVisibility(video ? View.VISIBLE : View.GONE);
         findViewById(R.id.btnAudioTrack).setVisibility(audio ? View.VISIBLE : View.GONE);
         findViewById(R.id.btnSubtitleTrack).setVisibility(subtitles ? View.VISIBLE : View.GONE);

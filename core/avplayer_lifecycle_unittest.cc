@@ -198,14 +198,18 @@ class ControlledDecoder : public AVPDecoderBase {
 
 class ControlledPlayer : public AvPlayer {
  public:
-  ControlledPlayer()
+  explicit ControlledPlayer(
+      std::shared_ptr<AVSyncControllerImpl> clock = nullptr)
       : AvPlayer(nullptr,
                  nullptr,
                  nullptr,
                  std::make_shared<NullAudioDevice>(),
                  true,
                  AudioPassthroughPolicy::ALWAYS_PCM,
-                 false) {}
+                 false,
+                 TunnelPlaybackConfig::OFF,
+                 0,
+                 std::move(clock)) {}
   std::shared_ptr<ControlledDecoder> Decoder(bool audio = false) {
     std::scoped_lock lock(mutex_);
     return audio ? audio_ : video_;
@@ -248,6 +252,9 @@ class ControlledPlayer : public AvPlayer {
 class Events : public Player::Listener {
  public:
   void OnPrepared(status_t) override { ++prepared; }
+  void OnSubtitleTracksChanged() override { ++track_changes; }
+  void OnSubtitleError(int32_t id, status_t) override { subtitle_error = id; }
+  std::atomic<int> track_changes{0}, subtitle_error{-1};
   void OnDataSourceSet(status_t result) override {
     install_result = result;
     ++installed;
@@ -259,10 +266,16 @@ class Events : public Player::Listener {
   std::atomic<status_t> install_result{OK};
 };
 
+class TestMediaClock final : public AVSyncControllerImpl {
+ public:
+  int64_t GetCurrentSystemTimeUs() const override { return now.load(); }
+  std::atomic<int64_t> now{1000000};
+};
+
 class PlayerLifecycleTest : public testing::Test {
  protected:
   void SetUp() override {
-    player = std::make_shared<ControlledPlayer>();
+    player = std::make_shared<ControlledPlayer>(clock);
     source = std::make_shared<ControlledSource>();
     events = std::make_shared<Events>();
     ASSERT_EQ(player->Init(), OK);
@@ -305,11 +318,161 @@ class PlayerLifecycleTest : public testing::Test {
     player->SetDataSource(source);  // Rejected but acknowledged in queue order.
     ASSERT_TRUE(WaitFor([&] { return events->installed > count; }));
   }
+  std::shared_ptr<TestMediaClock> clock = std::make_shared<TestMediaClock>();
   std::shared_ptr<ControlledPlayer> player;
   std::shared_ptr<ControlledSource> source;
   std::shared_ptr<Events> events;
 };
 
+class SubtitleBytes : public DataSource {
+ public:
+  explicit SubtitleBytes(std::string bytes) : bytes_(std::move(bytes)) {}
+  status_t InitCheck() const override { return OK; }
+  status_t GetSize(off64_t* n) override {
+    *n = static_cast<off64_t>(bytes_.size());
+    return OK;
+  }
+  ssize_t ReadAt(off64_t at, void* dst, size_t size) override {
+    gate.Wait();
+    if (at < 0 || static_cast<size_t>(at) >= bytes_.size()) {
+      return 0;
+    }
+    auto n = std::min(bytes_.size() - static_cast<size_t>(at), size);
+    std::memcpy(dst, bytes_.data() + at, n);
+    return static_cast<ssize_t>(n);
+  }
+  Gate gate;
+
+ private:
+  std::string bytes_;
+};
+class SubtitleCapture : public SubtitleOutput {
+ public:
+  void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+    std::scoped_lock lock(mutex_);
+    current_ = std::move(group);
+  }
+  std::string Text() {
+    std::scoped_lock lock(mutex_);
+    if (!current_ || current_->cues.empty()) {
+      return {};
+    }
+    return std::get<std::string>(current_->cues.front()->content);
+  }
+
+ private:
+  std::mutex mutex_;
+  std::shared_ptr<const SubtitleCueGroup> current_;
+};
+
+TEST_F(PlayerLifecycleTest, SubtitleSwitchesLeaveAudioVideoAndClockAlone) {
+  source->audio = true;
+  Play();
+  auto video = player->Decoder();
+  auto audio = player->Decoder(true);
+  ASSERT_TRUE(video && audio);
+  auto out = std::make_shared<SubtitleCapture>();
+  player->SetSubtitleOutput(out);
+  auto add = [&](std::string title) {
+    return player->AddSubtitleSource(
+        title, std::make_shared<SubtitleBytes>(
+                   "1\n00:00:00,000 --> 00:00:30,000\n" + title));
+  };
+  auto a = add("A"), b = add("B"), c = add("C");
+  ASSERT_TRUE(WaitFor([&] { return events->track_changes == 3; }));
+  EXPECT_EQ(player->GetTrackCount(), 4U);
+  EXPECT_TRUE(out->Text().empty());
+  for (auto id : {a, b, c}) {
+    ASSERT_EQ(player->SelectTrack(id, true), OK);
+  }
+  EXPECT_EQ(out->Text(), "C");
+  player->Pause();
+  State(PlayerState::kPaused);
+  ASSERT_EQ(player->SelectTrack(b, true), OK);
+  EXPECT_EQ(out->Text(), "B");
+  int bad =
+      player->AddSubtitleSource("bad", std::make_shared<SubtitleBytes>("bad"));
+  ASSERT_TRUE(WaitFor([&] { return events->subtitle_error == bad; }));
+  EXPECT_EQ(out->Text(), "B");
+  auto replacement = std::make_shared<SubtitleCapture>();
+  player->SetSubtitleOutput(replacement);
+  Barrier();
+  EXPECT_TRUE(out->Text().empty());
+  EXPECT_EQ(replacement->Text(), "B");
+  player->SetSubtitleDelay(1000000);
+  Barrier();
+  EXPECT_TRUE(replacement->Text().empty());
+  player->SetSubtitleDelay(-1000000);
+  Barrier();
+  EXPECT_EQ(replacement->Text(), "B");
+  player->RemoveSubtitleSource(a);
+  Barrier();
+  ASSERT_EQ(player->SelectTrack(c, true), OK);
+  EXPECT_EQ(replacement->Text(), "C");
+  player->RemoveSubtitleSource(c);
+  Barrier();
+  EXPECT_TRUE(replacement->Text().empty());
+  EXPECT_EQ(video, player->Decoder());
+  EXPECT_EQ(audio, player->Decoder(true));
+  EXPECT_EQ(audio->flushes, 0);
+  EXPECT_EQ(video->flushes, 0);
+  EXPECT_EQ(source->seeks, 0);
+  EXPECT_EQ(source->selections, 0);
+  EXPECT_EQ(player->GetState(), PlayerState::kPaused);
+}
+TEST_F(PlayerLifecycleTest,
+       SubtitleDeadlinesFollowSharedClockAcrossBufferingAndRate) {
+  Play();
+  auto output = std::make_shared<SubtitleCapture>();
+  player->SetSubtitleOutput(output);
+  auto id = player->AddSubtitleSource(
+      "clock", std::make_shared<SubtitleBytes>(
+                   "00:00:00,020 --> 00:00:00,100\nfirst\n\n00:00:00,100 --> "
+                   "00:00:00,140\nsecond"));
+  ASSERT_TRUE(WaitFor([&] { return events->track_changes == 1; }));
+  clock->UpdateAnchor(0, clock->now, 1000000);
+  ASSERT_EQ(player->SelectTrack(id, true), OK);
+  EXPECT_TRUE(output->Text().empty());
+  clock->now += 30000;
+  ASSERT_TRUE(WaitFor([&] { return output->Text() == "first"; }));
+  source->Notification()->OnBufferingStart();
+  Barrier();
+  clock->now += 1000000;
+  player->SetSubtitleDelay(0);
+  Barrier();
+  EXPECT_EQ(output->Text(), "first");
+  source->Notification()->OnBufferingEnd();
+  Barrier();
+  player->SetPlaybackRate(2);
+  Barrier();
+  clock->now += 40000;
+  ASSERT_TRUE(WaitFor([&] { return output->Text() == "second"; }));
+  clock->now += 20000;
+  ASSERT_TRUE(WaitFor([&] { return output->Text().empty(); }));
+}
+TEST_F(PlayerLifecycleTest, RemovedOrResetPendingSubtitleCannotPublish) {
+  Prepare();
+  auto bytes =
+      std::make_shared<SubtitleBytes>("00:00:00,000 --> 00:00:01,000\ntext");
+  bytes->gate.Close();
+  int id = player->AddSubtitleSource("pending", bytes);
+  EXPECT_TRUE(WaitFor([&] { return bytes->gate.entered.load(); }));
+  player->RemoveSubtitleSource(id);
+  Barrier();
+  bytes->gate.Open();
+  auto second =
+      std::make_shared<SubtitleBytes>("00:00:00,000 --> 00:00:01,000\nlate");
+  second->gate.Close();
+  player->AddSubtitleSource("reset", second);
+  EXPECT_TRUE(WaitFor([&] { return second->gate.entered.load(); }));
+  player->Reset();
+  State(PlayerState::kIdle);
+  second->gate.Open();
+  player->Release();
+  EXPECT_EQ(events->subtitle_error, -1);
+  EXPECT_EQ(events->track_changes, 1);
+  EXPECT_EQ(player->GetTrackCount(), 0U);
+}
 class PlayerTunnelTest
     : public testing::TestWithParam<
           std::tuple<AudioPassthroughPolicy, TunnelPlaybackConfig>> {};

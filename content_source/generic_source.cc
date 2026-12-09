@@ -69,6 +69,7 @@ void GenericSource::ResetDataSource() {
 
   demuxer_.reset();
   sources_.clear();
+  subtitle_track_ = {};
 
   audio_last_dequeue_time_us_ = -1;
   video_last_dequeue_time_us_ = -1;
@@ -190,14 +191,11 @@ std::shared_ptr<MediaMeta> GenericSource::GetTrackInfo(
   switch (track_type) {
     case MediaType::VIDEO:
       return video_track_.source ? video_track_.source->GetFormat() : nullptr;
-    case MediaType::AUDIO:
-      return audio_track_.source ? audio_track_.source->GetFormat() : nullptr;
     case MediaType::SUBTITLE:
       return subtitle_track_.source ? subtitle_track_.source->GetFormat()
                                     : nullptr;
-    case MediaType::TIMED_TEXT:
-      return timed_text_track_.source ? timed_text_track_.source->GetFormat()
-                                      : nullptr;
+    case MediaType::AUDIO:
+      return audio_track_.source ? audio_track_.source->GetFormat() : nullptr;
     default:
       return nullptr;
   }
@@ -209,10 +207,21 @@ status_t GenericSource::DequeueAccessUnit(
   std::scoped_lock lock(lock_);
   AVE_LOG(LS_VERBOSE) << "DequeueAccessUnit, type: " << track_type;
 
+  if (track_type == MediaType::SUBTITLE) {
+    status_t status = OK;
+    if (!subtitle_track_.packet_source ||
+        !subtitle_track_.packet_source->HasBufferAvailable(&status)) {
+      return status == OK ? WOULD_BLOCK : status;
+    }
+    return subtitle_track_.packet_source->DequeueAccessUnit(access_unit);
+  }
   if (!started_) {
     return ave::WOULD_BLOCK;
   }
 
+  if (track_type != MediaType::VIDEO && track_type != MediaType::AUDIO) {
+    return INVALID_OPERATION;
+  }
   auto& track = track_type == MediaType::VIDEO ? video_track_ : audio_track_;
 
   if (track.source == nullptr) {
@@ -259,21 +268,6 @@ status_t GenericSource::DequeueAccessUnit(
     audio_last_dequeue_time_us_ = time_us;
   }
 
-  // TODO(youfa) fetch subtitle data with timeUs
-  if (subtitle_track_.source != nullptr) {
-    auto msg =
-        std::make_shared<Message>(kWhatFetchSubtitleData, shared_from_this());
-    msg->setInt64("time_us", time_us);
-    msg->post();
-  }
-
-  if (timed_text_track_.source != nullptr) {
-    auto msg =
-        std::make_shared<Message>(kWhatFetchSubtitleData, shared_from_this());
-    msg->setInt64("time_us", time_us);
-    msg->post();
-  }
-
   return result;
 }
 
@@ -316,24 +310,12 @@ status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
   }
 
   if (!select) {
-    // only subtitile and timed text track can be deselected
-    Track* track = nullptr;
-    if (subtitle_track_.source != nullptr &&
-        subtitle_track_.index == track_index) {
-      track = &subtitle_track_;
-    } else if (timed_text_track_.source != nullptr &&
-               timed_text_track_.index == track_index) {
-      track = &timed_text_track_;
+    if (subtitle_track_.source && subtitle_track_.index == track_index) {
+      subtitle_track_.source->Stop();
+      subtitle_track_ = {};
+      return OK;
     }
-    if (track == nullptr) {
-      AVE_LOG(LS_ERROR) << "Cannot deselect track " << track;
-      return ave::INVALID_OPERATION;
-    }
-
-    track->source->Stop();
-    track->source.reset();
-    track->packet_source->Clear();
-    return ave::OK;
+    return INVALID_OPERATION;
   }
 
   const auto source = sources_[track_index];
@@ -341,6 +323,27 @@ status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
   auto stream_type = meta->stream_type();
 
   switch (stream_type) {
+    case MediaType::SUBTITLE: {
+      if (meta->codec() != media::CodecId::AVE_CODEC_ID_SUBRIP) {
+        return INVALID_OPERATION;
+      }
+      if (subtitle_track_.source != source) {
+        const auto status = source->Start(nullptr);
+        if (status != OK) {
+          return status;
+        }
+        if (subtitle_track_.source) {
+          subtitle_track_.source->Stop();
+        }
+        subtitle_track_ = {
+            .index = track_index,
+            .media_type = stream_type,
+            .source = source,
+            .packet_source = std::make_shared<PacketSource>(meta)};
+      }
+      ReadQueuedSubtitles();
+      return OK;
+    }
     case MediaType::AUDIO:
     case MediaType::VIDEO: {
       Track* track =
@@ -367,47 +370,6 @@ status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
       return ave::OK;
     }
 
-    case MediaType::SUBTITLE:
-    case MediaType::TIMED_TEXT: {
-      Track* track = stream_type == MediaType::SUBTITLE ? &subtitle_track_
-                                                        : &timed_text_track_;
-      if (track->source != nullptr && track->index == track_index) {
-        return ave::OK;
-      }
-
-      track->index = track_index;
-      if (track->source != nullptr) {
-        track->source->Stop();
-        track->source.reset();
-        track->packet_source->Clear();
-      }
-
-      track->source = sources_[track_index];
-      track->source->Start(nullptr);
-      if (track->packet_source == nullptr) {
-        track->packet_source = std::make_shared<PacketSource>(meta);
-      } else {
-        track->packet_source->SetFormat(meta);
-      }
-
-      status_t ret = ave::OK;
-
-      if (subtitle_track_.source != nullptr &&
-          !subtitle_track_.packet_source->HasBufferAvailable(&ret)) {
-        auto msg = std::make_shared<Message>(kWhatFetchSubtitleData,
-                                             shared_from_this());
-        msg->post();
-      }
-
-      if (timed_text_track_.source != nullptr &&
-          !timed_text_track_.packet_source->HasBufferAvailable(&ret)) {
-        auto msg = std::make_shared<Message>(kWhatFetchSubtitleData,
-                                             shared_from_this());
-        msg->post();
-      }
-
-      return ave::OK;
-    }
     default: {
       return ave::INVALID_OPERATION;
     }
@@ -708,12 +670,6 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
       max_buffers = 64;
       track = &audio_track_;
       break;
-    case MediaType::SUBTITLE:
-      track = &subtitle_track_;
-      break;
-    case MediaType::TIMED_TEXT:
-      track = &timed_text_track_;
-      break;
     default:
       break;
   }
@@ -754,6 +710,7 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
       }
     }
     lock_.lock();
+    ReadQueuedSubtitles();
     read_options.ClearSeekTo();
     if (track->packet_source == nullptr) {
       return INVALID_OPERATION;
@@ -782,6 +739,25 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
   return OK;
 }
 
+void GenericSource::ReadQueuedSubtitles() {
+  if (!subtitle_track_.source) {
+    return;
+  }
+  // Sparse tracks share the A/V cursor. Only consume already demuxed packets.
+  MediaSource::ReadOptions options;
+  options.SetNonBlocking();
+  std::shared_ptr<MediaFrame> frame;
+  bool queued = false;
+  while (subtitle_track_.source->Read(frame, &options) == OK && frame) {
+    subtitle_track_.packet_source->QueueAccessunit(frame);
+    queued = true;
+  }
+  if (queued) {
+    if (auto target = notify()) {
+      target->OnFetchData(MediaType::SUBTITLE);
+    }
+  }
+}
 status_t GenericSource::DoSeek(int64_t seek_time_us, SeekMode mode) {
   AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
       << "[ave_seek] GenericSource seek: target_us=" << seek_time_us
@@ -811,18 +787,10 @@ status_t GenericSource::DoSeek(int64_t seek_time_us, SeekMode mode) {
         ReadBuffer(MediaType::AUDIO,
                    shared_seek ? -1 : std::max<int64_t>(0, video_time_us),
                    has_video ? SEEK_PREVIOUS_SYNC : mode, &audio_time_us);
-    if (result != OK && !(has_video && result == media::ERROR_END_OF_STREAM)) {
+    if (result != OK && (!has_video || result != media::ERROR_END_OF_STREAM)) {
       return result;
     }
     audio_last_dequeue_time_us_ = audio_time_us;
-  }
-
-  if (subtitle_track_.source != nullptr) {
-    subtitle_track_.packet_source->Clear();
-  }
-
-  if (timed_text_track_.source != nullptr) {
-    timed_text_track_.packet_source->Clear();
   }
 
   return ave::OK;
@@ -843,10 +811,9 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
         source->Stop();
       }
       sources_.clear();
+      subtitle_track_ = {};
       audio_track_ = {};
       video_track_ = {};
-      subtitle_track_ = {};
-      timed_text_track_ = {};
       demuxer_.reset();
       break;
     }

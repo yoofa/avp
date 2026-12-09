@@ -16,7 +16,6 @@
 
 #include "avp_decoder.h"
 #include "avp_passthrough_decoder.h"
-#include "avp_subtitle_decoder.h"
 #include "avp_tunnel_decoder.h"
 
 namespace ave {
@@ -115,12 +114,6 @@ std::shared_ptr<AVPDecoderBase> AVPDecoderFactory::CreateDecoder(
       return decoder;
     }
 
-    case DECODER_SUBTITLE: {
-      auto decoder =
-          std::make_shared<AVPSubtitleDecoder>(notify, source, render);
-      return std::static_pointer_cast<AVPDecoderBase>(decoder);
-    }
-
     default:
       AVE_LOG(LS_ERROR) << "Unknown decoder type: " << decoder_type;
       return nullptr;
@@ -133,17 +126,6 @@ AVPDecoderFactory::DecoderType AVPDecoderFactory::DetermineDecoderType(
     bool is_tunnel) {
   if (!format) {
     return DECODER_NORMAL;
-  }
-
-  auto mime = format->mime();
-
-  // Check for subtitle formats
-  if (mime.find("text/") != std::string::npos ||
-      mime.find("subtitle/") != std::string::npos ||
-      mime.find("application/x-subrip") != std::string::npos ||
-      mime.find("application/x-ass") != std::string::npos ||
-      mime.find("application/x-vtt") != std::string::npos) {
-    return DECODER_SUBTITLE;
   }
 
   // Check for tunnel mode

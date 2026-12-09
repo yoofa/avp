@@ -45,6 +45,8 @@ def run_host(args, fixtures):
     seek_mp4 = fixtures / "seek.mp4"
     seek_fragmented = fixtures / "seek-fragmented.mp4"
     seek_mkv = fixtures / "seek.mkv"
+    subtitles = fixtures / "captions.srt"
+    subtitles.write_text("1\n00:00:00,000 --> 00:00:01,000\nEmbedded caption\n\n2\n00:00:03,000 --> 00:00:07,500\nLater caption\n", encoding="utf-8")
     make_video(single, 2)
     make_video(seek_mp4, 8)
     ffmpeg("-i", single, "-map", "0:v", "-map", "0:v", "-c:v:0", "copy",
@@ -54,13 +56,18 @@ def run_host(args, fixtures):
     ffmpeg("-i", seek_mp4, "-c", "copy", seek_mkv)
     ffmpeg("-i", seek_mp4, "-c", "copy", "-movflags",
            "+empty_moov+frag_keyframe+default_base_moof", seek_fragmented)
+    subtitled = fixtures / "captions.mkv"
+    alternate = fixtures / "alternate.srt"
+    alternate.write_text("1\n00:00:00,000 --> 00:00:07,500\nAlternate caption\n", encoding="utf-8")
+    ffmpeg("-i", seek_mp4, "-i", subtitles, "-i", alternate, "-map", "0:v",
+           "-map", "1:s", "-map", "2:s", "-c", "copy", "-cluster_time_limit", "1000", subtitled)
     for playlist, segment_format in (("fmp4", "fmp4"), ("ts", "mpegts")):
         ffmpeg("-i", seek_mp4, "-c", "copy", "-f", "hls", "-hls_time", "2",
                "-hls_playlist_type", "vod", "-hls_segment_type", segment_format,
                "-hls_flags", "single_file", fixtures / f"{playlist}.m3u8")
 
     env = os.environ.copy()
-    env.update(AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
+    env.update(AVP_TEST_SUBTITLED=str(subtitled), AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
                AVP_TEST_SEEK_VIDEO=str(seek_mp4), AVP_TEST_TRACK_METADATA=str(multi))
     print("\n=== MP4 playback ===", flush=True)
     run(binary, env=env, timeout=120)
@@ -76,6 +83,8 @@ def run_host(args, fixtures):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            env["AVP_TEST_SUBTITLE_URL"] = f"http://127.0.0.1:{server.server_port}/captions.srt"
+            run(binary, "--gtest_filter=*ExternalHttpSubRip*", env=env, timeout=30)
             for playlist in ("fmp4", "ts"):
                 print(f"\n=== HLS ({playlist}) ===", flush=True)
                 env["AVP_TEST_HLS_URL"] = f"http://127.0.0.1:{server.server_port}/{playlist}.m3u8"
@@ -93,14 +102,22 @@ def run_android(args, fixtures):
         run(*adb, "install", "-r", args.out / "apks" / f"{apk}.apk", timeout=120)
 
     fixture = fixtures / "avp-seek.mp4"
-    make_video(fixture, 12, audio=True)
-    cache_name = f"avp-seek-{fixtures.name}.mp4"
+    if args.mode == "overlay":
+        srt = fixtures / "overlay.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:28,000\nVisible subtitle\n", encoding="utf-8")
+        fixture = fixtures / "overlay.mkv"
+        ffmpeg("-f", "lavfi", "-i", "color=c=black:size=320x180:rate=25", "-i", srt,
+               "-t", "30", "-c:v", "libx264", "-threads:v", "1", "-c:s", "srt",
+               "-metadata:s:s:0", "title=English caption", fixture)
+    else:
+        make_video(fixture, 12, audio=True)
+    cache_name = f"avp-{fixtures.name}{fixture.suffix}"
     # Copy straight into the test target's cache. No shared-storage permissions are needed.
     try:
         with fixture.open("rb") as data:
             run(*adb, "shell", "-T", f"run-as {APP} sh -c 'cat > cache/{cache_name}'",
                 stdin=data, timeout=30)
-        print(f"\n=== Android {args.mode}: {args.seeks} stress seeks ===", flush=True)
+        print(f"\n=== Android {args.mode} ===", flush=True)
         # The device log buffer can wrap during the stress run.
         with tempfile.TemporaryFile(mode="w+") as audio_log:
             logcat = subprocess.Popen(
@@ -126,6 +143,10 @@ def run_android(args, fixtures):
                 or "INSTRUMENTATION_CODE: -1" not in result.stdout):
             raise RuntimeError("Android playback test failed or the player process exited")
 
+        if args.mode == "overlay":
+            print("PASS: subtitle glyphs visible over SurfaceView", flush=True)
+            return
+
         tracks = re.findall(
             rf"^\S+\s+\S+\s+{pid[1]}\s+\d+\s+I DefaultAudioSink:\s+"
             r"AudioTrack created: .* offloaded=(true|false)", logs, re.MULTILINE)
@@ -147,7 +168,7 @@ def main():
     android = commands.add_parser("android", help="run Android device seek stress")
     android.add_argument("--out", type=Path, default=WORKSPACE / "out/Debug_arm64")
     android.add_argument("--serial", help="adb device serial (or set ANDROID_SERIAL)")
-    android.add_argument("--mode", choices=("pcm", "offload"), default="pcm")
+    android.add_argument("--mode", choices=("pcm", "offload", "overlay"), default="pcm")
     android.add_argument("--seeks", type=int, default=160)
     args = parser.parse_args()
     args.out = args.out.resolve()

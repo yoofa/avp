@@ -19,6 +19,9 @@ if (is_android) {
       "api/io/github/yoofa/avp/HttpConnection.java",
       "api/io/github/yoofa/avp/HttpProvider.java",
       "api/io/github/yoofa/avp/SeekMode.java",
+      "api/io/github/yoofa/avp/SubtitleCueGroup.java",
+      "api/io/github/yoofa/avp/SubtitleOutput.java",
+      "api/io/github/yoofa/avp/SubtitleView.java",
       "api/io/github/yoofa/avp/TrackInfo.java",
     ]
     deps = [
@@ -35,6 +38,7 @@ if (is_android) {
       "api/io/github/yoofa/avp/AvpPlayer.java",
       "api/io/github/yoofa/avp/HttpConnection.java",
       "api/io/github/yoofa/avp/HttpProvider.java",
+      "api/io/github/yoofa/avp/SubtitleCueGroup.java",
       "api/io/github/yoofa/avp/TrackInfo.java",
     ]
     namespace = "ave::jni"

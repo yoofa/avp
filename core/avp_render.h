@@ -17,6 +17,7 @@
 #include "base/task_util/task_runner_factory.h"
 #include "base/thread_annotation.h"
 #include "media/foundation/media_frame.h"
+#include "media/foundation/message.h"
 
 #include "../api/player_interface.h"
 
@@ -123,7 +124,7 @@ class AVPRender {
   virtual void Stop() EXCLUDES(mutex_);
   // Final worker-thread barrier; invoke while the derived renderer is alive.
   void Shutdown();
-  void PreviewOneFrame();
+  void PreviewOneFrame(std::shared_ptr<media::Message> presented = nullptr);
   void LogNextSeekFrame(int64_t seek_id) EXCLUDES(mutex_);
 
   /**
@@ -229,6 +230,7 @@ class AVPRender {
   int64_t update_generation_ GUARDED_BY(mutex_);
   bool running_ GUARDED_BY(mutex_);
   bool paused_ GUARDED_BY(mutex_);
+  std::shared_ptr<media::Message> preview_presented_ GUARDED_BY(mutex_);
   bool preview_ GUARDED_BY(mutex_) = false;
   bool sync_enabled_ GUARDED_BY(mutex_) = true;
   // Count of frames actually rendered (not dropped). Used to skip sync-based

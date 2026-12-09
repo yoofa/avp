@@ -5,12 +5,15 @@
  * Distributed under terms of the GPLv2 license.
  */
 #include "avplayer.h"
+#include "avp_subtitle_decoder.h"
 
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <utility>
 #include "base/ave_config.h"
 #include "base/buffer.h"
 #include "base/byte_utils.h"
@@ -50,17 +53,17 @@ std::shared_ptr<MediaMeta> CopyTrackMetadata(
 }  // namespace
 
 AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
-                   std::shared_ptr<media::DemuxerFactory> demuxer_factory,
+                   std::shared_ptr<base::net::HTTPProvider> http_provider,
                    std::shared_ptr<CodecFactory> codec_factory,
                    std::shared_ptr<AudioDevice> audio_device,
                    bool sync_enabled,
                    AudioPassthroughPolicy passthrough_policy,
                    bool audio_only,
                    TunnelPlaybackConfig tunnel_playback_config,
-                   int32_t audio_session_id)
+                   int32_t audio_session_id,
+                   std::shared_ptr<AVSyncControllerImpl> clock)
     : task_runner_factory_(ave::base::CreateDefaultTaskRunnerFactory()),
       content_source_factory_(std::move(content_source_factory)),
-      demuxer_factory_(std::move(demuxer_factory)),
       codec_factory_(std::move(codec_factory)),
       audio_device_(std::move(audio_device)),
       player_looper_(std::make_shared<Looper>()),
@@ -80,11 +83,28 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
       scan_sources_generation_(0),
       flushing_audio_(NONE),
       flushing_video_(NONE) {
-  sync_controller_ = std::make_shared<AVSyncControllerImpl>();
+  sync_controller_ =
+      clock ? std::move(clock) : std::make_shared<AVSyncControllerImpl>();
   sync_enabled_ = sync_enabled;
   passthrough_policy_ = passthrough_policy;
   audio_only_ = audio_only;
   configured_audio_only_ = audio_only;
+  subtitles_ = std::make_unique<AVPSubtitleDecoder>(
+      *task_runner_factory_, std::move(http_provider),
+      [this] {
+        return AVPSubtitleDecoder::Playback{
+            .target = shared_from_this(),
+            .source = source_,
+            .state = CurrentState(),
+            .clearing = cleanup_active_,
+            .seeking = active_seek_.has_value(),
+            .advancing = !output_paused_ && !paused_for_buffering_,
+            .position_us = sync_controller_->GetPlaybackPosition(),
+            .rate = GetPlaybackRate(),
+            .listener = ListenerSnapshot()};
+      },
+      [this](const auto& msg) { return Submit(msg); },
+      [this] { RefreshQueryMetadata(); });
   player_looper_->setName("AvPlayer");
   callback_runner_ =
       std::make_unique<base::TaskRunner>(task_runner_factory_->CreateTaskRunner(
@@ -120,6 +140,22 @@ std::shared_ptr<Player::Listener> AvPlayer::ListenerSnapshot() const {
   std::scoped_lock lock(snapshot_mutex_);
   return listener_.lock();
 }
+status_t AvPlayer::SetSubtitleDelay(int64_t delay) {
+  return subtitles_->SetSubtitleDelay(delay);
+}
+status_t AvPlayer::SetSubtitleViewport(SubtitleViewport viewport) {
+  return subtitles_->SetSubtitleViewport(viewport);
+}
+status_t AvPlayer::SetSubtitleOutput(std::shared_ptr<SubtitleOutput> output) {
+  return subtitles_->SetSubtitleOutput(std::move(output));
+}
+status_t AvPlayer::RemoveSubtitleSource(int32_t id) {
+  return subtitles_->RemoveSubtitleSource(id);
+}
+int32_t AvPlayer::AddSubtitleSource(std::string name,
+                                    std::shared_ptr<DataSource> data) {
+  return subtitles_->AddSubtitleSource(std::move(name), std::move(data));
+}
 void AvPlayer::RefreshQueryMetadata() {
   AVE_DCHECK(player_looper_->isCurrentThread());
   QueryMetadata metadata;
@@ -130,11 +166,18 @@ void AvPlayer::RefreshQueryMetadata() {
     for (size_t index = 0; index < count; ++index) {
       const auto track = source_->GetTrackInfo(index);
       const bool selected =
-          track && track == source_->GetTrackInfo(track->stream_type());
-      metadata.tracks.push_back(
-          {.info = CopyTrackMetadata(track), .selected = selected});
+          track && (track->stream_type() == MediaType::SUBTITLE
+                        ? std::cmp_equal(subtitles_->Selected(), index)
+                        : track == source_->GetTrackInfo(track->stream_type()));
+      metadata.tracks.push_back({.info = CopyTrackMetadata(track),
+                                 .selected = selected,
+                                 .id = static_cast<int32_t>(index)});
     }
   }
+  subtitles_->ForEachExternalTrack([&](int32_t id, const auto& meta) {
+    metadata.tracks.push_back(
+        {.info = meta, .selected = subtitles_->Selected() == id, .id = id});
+  });
   std::scoped_lock lock(snapshot_mutex_);
   query_metadata_ = std::move(metadata);
 }
@@ -285,6 +328,7 @@ void AvPlayer::Release() {
     player_looper_->stop();
     player_looper_->unregisterHandler(id());
   }
+  subtitles_->Shutdown();
   callback_runner_.reset();
   released_ = true;
 }
@@ -338,6 +382,7 @@ status_t AvPlayer::SetPlaybackRate(float rate) {
   }
   if (sync_controller_) {
     sync_controller_->SetPlaybackRate(rate);
+    Submit(Command(AVPSubtitleDecoder::kSubtitleTick));
   }
   return ave::OK;
 }
@@ -362,8 +407,14 @@ size_t AvPlayer::GetTrackCount() const {
 }
 
 std::shared_ptr<MediaMeta> AvPlayer::GetTrackInfo(size_t index,
-                                                  bool* selected) const {
+                                                  bool* selected,
+                                                  int32_t* track_id) const {
   std::scoped_lock lock(snapshot_mutex_);
+  if (track_id) {
+    *track_id = index < query_metadata_.tracks.size()
+                    ? query_metadata_.tracks[index].id
+                    : -1;
+  }
   if (selected) {
     *selected = index < query_metadata_.tracks.size() &&
                 query_metadata_.tracks[index].selected;
@@ -376,15 +427,22 @@ std::shared_ptr<MediaMeta> AvPlayer::GetTrackInfo(size_t index,
 }
 
 status_t AvPlayer::SelectTrack(size_t index, bool select) {
-  if (index > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
+  if (index > INT32_MAX) {
     return BAD_VALUE;
-  }
-  if (player_looper_->isCurrentThread()) {
-    return INVALID_OPERATION;
   }
   auto message = Command(kWhatSelectTrack);
   message->setInt64("track_index", static_cast<int64_t>(index));
   message->setInt32("select", select);
+  if (player_looper_->isCurrentThread()) {
+    auto meta = index < AVPSubtitleDecoder::kExternalTrackBase
+                    ? GetTrackInfo(index)
+                    : nullptr;
+    if (index >= AVPSubtitleDecoder::kExternalTrackBase ||
+        (meta && meta->stream_type() == MediaType::SUBTITLE)) {
+      return Submit(message);
+    }
+    return INVALID_OPERATION;
+  }
   std::scoped_lock release_lock(release_mutex_);
   {
     std::scoped_lock lock(submission_mutex_);
@@ -839,6 +897,7 @@ void AvPlayer::UpdateOutput(bool playing) {
       video_decoder_->Resume();
     }
   }
+  subtitles_->OnClockChanged();
 }
 
 void AvPlayer::PerformDecoderFlush() {
@@ -992,6 +1051,9 @@ bool AvPlayer::Dispatch(lifecycle::Event event) {
     transition_action_.reset();
     Act(action);
   }
+  if (handled) {
+    subtitles_->OnClockChanged();
+  }
   return handled;
 }
 
@@ -1099,6 +1161,9 @@ void AvPlayer::Act(lifecycle::Action action) {
       BeginCleanup();
       break;
     case Action::kResetDone:
+      if (subtitles_->HasTracks()) {
+        subtitles_->ClearSubtitles();
+      }
       if (source_) {
         auto retired_source = std::move(source_);
         callback_runner_->PostTask([retired_source] {});
@@ -1135,6 +1200,7 @@ void AvPlayer::BeginCleanup() {
     return;
   }
   cleanup_active_ = true;
+  subtitles_->ClearSubtitles();
   tunnel_active_ = false;
   ClearQueryMetadata();
   ++scan_sources_generation_;
@@ -1214,6 +1280,7 @@ void AvPlayer::BeginSeek(int64_t time_us, SeekMode mode, bool notify) {
     return;
   }
   ActivatePendingSeek();
+  subtitles_->OnClockChanged(true);
   ++stream_generation_;
   AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
       << "[ave_seek] Seek flush: id=" << seek_generation_
@@ -1334,9 +1401,16 @@ void AvPlayer::CompleteSeek(status_t error) {
   UpdateOutput(CurrentState() == State::kPlaying);
   if (CurrentState() != State::kPlaying && video_decoder_ && video_render_) {
     source_->Resume();
-    video_render_->PreviewOneFrame();
+    std::shared_ptr<Message> presented;
+    if (subtitles_->HasOutput()) {
+      presented = std::make_shared<Message>(AVPSubtitleDecoder::kSubtitleTick,
+                                            shared_from_this());
+      presented->setInt64("session", session_);
+    }
+    video_render_->PreviewOneFrame(std::move(presented));
     video_decoder_->Preview();
   }
+  subtitles_->OnClockChanged(true);
   if (request.notify) {
     NotifyDriverSeekComplete();
   }
@@ -1363,6 +1437,9 @@ void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
                          : lifecycle::Event::kFailure);
       if (auto listener = ListenerSnapshot()) {
         listener->OnPrepared(err);
+        if (err == OK && subtitles_->HasExternalTracks()) {
+          listener->OnSubtitleTracksChanged();
+        }
       }
       break;
     }
@@ -1436,6 +1513,12 @@ void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
       break;
     }
     case kWhatSourceFetchData: {
+      int32_t type = 0;
+      if (msg->findInt32(kMediaType, &type) &&
+          static_cast<MediaType>(type) == MediaType::SUBTITLE) {
+        subtitles_->ReadEmbeddedSubtitles();
+        break;
+      }
       // Trigger scanning; decoders will pull on their own timers
       if (CurrentState() == State::kPlaying ||
           CurrentState() == State::kPaused) {
@@ -1559,6 +1642,10 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
                           message->what() == kWhatScanSources)) {
     return;
   }
+  if (AVPSubtitleDecoder::Handles(message->what())) {
+    subtitles_->HandleSubtitle(message);
+    return;
+  }
   switch (message->what()) {
       /************* from avplayer ***************/
     case kWhatSelectTrack: {
@@ -1566,23 +1653,37 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
       int32_t select = 0;
       message->findInt64("track_index", &index);
       message->findInt32("select", &select);
+      bool subtitle_selection = false;
       status_t result = INVALID_OPERATION;
       const auto state = CurrentState();
       if (!cleanup_active_ && !active_seek_ && source_ &&
           (state == State::kPrepared || state == State::kPlaying ||
            state == State::kPaused || state == State::kPlaybackCompleted)) {
         const auto track_index = static_cast<size_t>(index);
-        if (track_index >= source_->GetTrackCount()) {
+        const auto embedded = track_index < source_->GetTrackCount()
+                                  ? source_->GetTrackInfo(track_index)
+                                  : nullptr;
+        subtitle_selection =
+            track_index >= AVPSubtitleDecoder::kExternalTrackBase ||
+            (embedded &&
+             embedded->codec() == media::CodecId::AVE_CODEC_ID_SUBRIP);
+        if (subtitle_selection) {
+          result =
+              subtitles_->SelectTrack(static_cast<int32_t>(index), select != 0);
+        } else if (track_index >= source_->GetTrackCount() ||
+                   (embedded &&
+                    (embedded->stream_type() == MediaType::SUBTITLE ||
+                     embedded->stream_type() == MediaType::TIMED_TEXT))) {
           result = BAD_VALUE;
         } else {
-          const auto track = source_->GetTrackInfo(track_index);
+          const auto& track = embedded;
           if (!track || !source_started_ ||
               (track->stream_type() != MediaType::AUDIO &&
                track->stream_type() != MediaType::VIDEO)) {
             result = source_->SelectTrack(track_index, select != 0);
           }
         }
-        if (result == OK) {
+        if (result == OK && !subtitle_selection) {
           RefreshQueryMetadata();
         }
       }

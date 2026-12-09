@@ -67,6 +67,13 @@ class AvpPlayerJni : public player::Player::Listener,
   // Volume
   void SetVolume(JNIEnv* env, jfloat left_volume, jfloat right_volume);
 
+  jint AddSubtitleSource(JNIEnv*, const std::string&, jint, jlong, jlong);
+  jint RemoveSubtitleSource(JNIEnv*, jint);
+  jint SetSubtitleViewport(JNIEnv*, jint, jint, jfloat, jfloat, jfloat, jfloat);
+  jint SetSubtitleDelay(JNIEnv*, jlong);
+  void SetSubtitleOutput(JNIEnv*, jlong);
+  void OnSubtitleTracksChanged() override;
+  void OnSubtitleError(int32_t, status_t) override;
   // Track management
   jint GetTrackCount(JNIEnv* env);
   jni_zero::ScopedJavaLocalRef<jobject> GetTrackInfo(JNIEnv* env, jint index);

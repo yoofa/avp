@@ -13,11 +13,15 @@
 
 #include <android/native_window_jni.h>
 
+#include <unistd.h>
+#include <limits>
 #include "base/android/jni/jni_string.h"
 #include "base/android/jni/jvm.h"
+#include "base/data_source/file_source.h"
 #include "base/logging.h"
 #include "java_http_provider_jni.h"
 #include "jni_headers/avp/sdk/android/generated_avp_jni/AvpPlayer_jni.h"
+#include "jni_headers/avp/sdk/android/generated_avp_jni/SubtitleCueGroup_jni.h"
 #include "jni_headers/avp/sdk/android/generated_avp_jni/TrackInfo_jni.h"
 #include "media/android/jni/video_frame_jni.h"
 #include "media/audio/android/java_audio_device.h"
@@ -241,6 +245,9 @@ void AvpPlayerJni::Release(JNIEnv* /*env*/) {
   }
   self_as_listener_.reset();
   native_window_render_.reset();
+  java_audio_device_.reset();
+  j_audio_device_.Reset();
+  j_player_.Reset();
   AVE_LOG(LS_INFO) << "AvpPlayerJni::Release: complete";
 }
 
@@ -308,6 +315,128 @@ void AvpPlayerJni::SetVolume(JNIEnv* /*env*/,
   player_->SetVolume(left_volume, right_volume);
 }
 
+namespace {
+class JavaSubtitleOutput final : public player::SubtitleOutput {
+ public:
+  JavaSubtitleOutput(const jni_zero::JavaRef<jobject>& player,
+                     jlong registration)
+      : player_(player), registration_(registration) {}
+  void OnCues(std::shared_ptr<const player::SubtitleCueGroup> group) override {
+    JNIEnv* env = AttachCurrentThreadIfNeeded();
+    auto java = Java_SubtitleCueGroup_Constructor(
+        env, group->position_us, static_cast<jlong>(group->generation),
+        static_cast<jlong>(group->sequence), group->viewport.width,
+        group->viewport.height, group->viewport.left, group->viewport.top,
+        group->viewport.right, group->viewport.bottom);
+    for (const auto& cue : group->cues) {
+      auto layout = cue->layout.value_or(
+          media::SubtitleLayout{.x = std::numeric_limits<float>::quiet_NaN(),
+                                .y = 0,
+                                .width = 1,
+                                .height = 1});
+      if (const auto* text = std::get_if<std::string>(&cue->content)) {
+        Java_SubtitleCueGroup_addText(
+            env, java, *text, layout.x, layout.y, layout.width, layout.height,
+            layout.space == media::SubtitleLayout::Space::kViewport,
+            static_cast<float>(layout.horizontal) * 0.5f,
+            static_cast<float>(layout.vertical) * 0.5f, layout.canvas_width,
+            layout.canvas_height);
+      } else {
+        const auto& bm = std::get<media::SubtitleBitmap>(cue->content);
+        if (bm.width <= 0 || bm.height <= 0 || bm.width > 8192 ||
+            bm.height > 8192 || bm.stride < bm.width * 4 ||
+            static_cast<uint64_t>(bm.stride) *
+                    static_cast<unsigned>(bm.height) >
+                bm.pixels.size()) {
+          continue;
+        }
+        std::vector<int32_t> colors;
+        colors.reserve(static_cast<size_t>(bm.width) * bm.height);
+        for (int y = 0; y < bm.height; ++y) {
+          for (int x = 0; x < bm.width; ++x) {
+            const auto* pixel =
+                bm.pixels.data() + static_cast<size_t>(y) * bm.stride + x * 4;
+            colors.push_back(static_cast<int32_t>(
+                (uint32_t{pixel[3]} << 24) | (uint32_t{pixel[0]} << 16) |
+                (uint32_t{pixel[1]} << 8) | pixel[2]));
+          }
+        }
+        Java_SubtitleCueGroup_addBitmap(
+            env, java, colors, bm.width, bm.height, layout.x, layout.y,
+            layout.width, layout.height,
+            layout.space == media::SubtitleLayout::Space::kViewport,
+            static_cast<float>(layout.horizontal) * 0.5f,
+            static_cast<float>(layout.vertical) * 0.5f, layout.canvas_width,
+            layout.canvas_height);
+      }
+    }
+    Java_AvpPlayer_onNativeCues(env, player_, registration_, java);
+  }
+
+ private:
+  jni_zero::ScopedJavaGlobalRef<jobject> player_;
+  jlong registration_;
+};
+}  // namespace
+void AvpPlayerJni::SetSubtitleOutput(JNIEnv*, jlong token) {
+  if (player_) {
+    player_->SetSubtitleOutput(
+        token ? std::make_shared<JavaSubtitleOutput>(j_player_, token)
+              : nullptr);
+  }
+}
+jint AvpPlayerJni::AddSubtitleSource(JNIEnv*,
+                                     const std::string& name,
+                                     jint fd,
+                                     jlong offset,
+                                     jlong length) {
+  if (!player_) {
+    return INVALID_OPERATION;
+  }
+  std::shared_ptr<base::DataSource> data;
+  if (offset < 0 || length < -1) {
+    return BAD_VALUE;
+  }
+  if (fd >= 0) {
+    int copy = dup(fd);
+    if (copy < 0) {
+      return BAD_VALUE;
+    }
+    data = std::make_shared<base::FileSource>(
+        copy, offset, length < 0 ? INT64_MAX - offset : length);
+  }
+  return player_->AddSubtitleSource(name, std::move(data));
+}
+jint AvpPlayerJni::RemoveSubtitleSource(JNIEnv*, jint id) {
+  return player_ ? player_->RemoveSubtitleSource(id) : INVALID_OPERATION;
+}
+jint AvpPlayerJni::SetSubtitleViewport(JNIEnv*,
+                                       jint w,
+                                       jint h,
+                                       jfloat l,
+                                       jfloat t,
+                                       jfloat r,
+                                       jfloat b) {
+  return player_ ? player_->SetSubtitleViewport({.width = w,
+                                                 .height = h,
+                                                 .left = l,
+                                                 .top = t,
+                                                 .right = r,
+                                                 .bottom = b})
+                 : INVALID_OPERATION;
+}
+jint AvpPlayerJni::SetSubtitleDelay(JNIEnv*, jlong delay) {
+  return player_ ? player_->SetSubtitleDelay(delay) : INVALID_OPERATION;
+}
+void AvpPlayerJni::OnSubtitleTracksChanged() {
+  Java_AvpPlayer_onNativeSubtitleTrack(AttachCurrentThreadIfNeeded(), j_player_,
+                                       -1, OK);
+}
+void AvpPlayerJni::OnSubtitleError(int32_t id, status_t status) {
+  Java_AvpPlayer_onNativeSubtitleTrack(AttachCurrentThreadIfNeeded(), j_player_,
+                                       id, status);
+}
+
 jint AvpPlayerJni::GetTrackCount(JNIEnv* /*env*/) {
   if (!player_) {
     return 0;
@@ -322,13 +451,14 @@ jni_zero::ScopedJavaLocalRef<jobject> AvpPlayerJni::GetTrackInfo(JNIEnv* env,
   }
 
   bool selected = false;
-  auto meta = player_->GetTrackInfo(static_cast<size_t>(index), &selected);
+  int32_t id = -1;
+  auto meta = player_->GetTrackInfo(static_cast<size_t>(index), &selected, &id);
   if (!meta) {
     return {};
   }
 
   int track_type = MediaTypeToTrackType(meta->stream_type());
-  auto j_track_info = Java_TrackInfo_Constructor(env, track_type, index);
+  auto j_track_info = Java_TrackInfo_Constructor(env, track_type, id);
 
   if (j_track_info.obj()) {
     Java_TrackInfo_setSelected(env, j_track_info, selected);

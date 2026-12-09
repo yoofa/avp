@@ -1,0 +1,155 @@
+# AVP subtitles
+
+## Implemented so far
+
+- Embedded SubRip and external UTF-8 SRT play through the same subtitle
+  timeline, with track switching, delay, overlapping cues, and seek support.
+- External Blu-ray PGS (.sup) plays with FFmpeg enabled, including palette
+  transparency, multiple rectangles, and explicit clear events.
+- The Android SDK and demo render text and bitmap cues above the video
+  SurfaceView. Subtitle selection uses the shared playback clock and can
+  update the overlay while paused.
+- The Matroska demuxer publishes ASS/SSA, WebVTT, PGS, and VobSub track metadata
+  and packets. The player currently accepts only SubRip for embedded playback.
+
+Select a subtitle by its published track ID. Embedded subtitles and external files
+appear in the same track list. Adding a source reserves an ID and starts loading
+on a worker. The source appears in the list once ready. It starts deselected.
+A negative return value means submission failed. Later failures go to the
+subtitle listener and leave playback running.
+
+## C++
+
+After setting the media source and registering a player listener:
+
+```cpp
+player->SetSubtitleOutput(output);  // shared_ptr<ave::player::SubtitleOutput>
+int32_t id = player->AddSubtitleSource("/movies/English.srt");
+```
+
+In the track-change listener, enumerate the current snapshot. Use the returned
+ID for selection or removal. Enumeration indices can change after removal.
+
+```cpp
+for (size_t i = 0; i < player->GetTrackCount(); ++i) {
+  int32_t track_id = -1;
+  bool selected = false;
+  if (player->GetTrackInfo(i, &selected, &track_id) && track_id == id &&
+      !selected) {
+    player->SelectTrack(track_id, true);
+    break;
+  }
+}
+```
+
+An output implements `OnCues(std::shared_ptr<const SubtitleCueGroup>)`. Each
+snapshot replaces the complete display, including an empty group to clear it.
+Native callbacks run on the player looper. Submit subtitle selection directly
+from a callback or dispatch onto the application thread. Keep rendering work off
+the looper. Use `SetSubtitleDelay(250000)` to show subtitles 250 ms later,
+`SelectTrack(id, false)` to turn them off, and `RemoveSubtitleSource(id)`
+to remove an external track or cancel a pending add.
+
+## Android
+
+Place a match-parent `io.github.yoofa.avp.SubtitleView` above the SurfaceView
+and below playback controls. Supply the actual displayed surface bounds in
+overlay-local pixels after layout, including while paused.
+
+```java
+player.setSubtitleOutput(subtitleView);
+player.setSubtitleViewport(width, height, left, top, right, bottom);
+int requestId = player.addSubtitleSource("/storage/emulated/0/Movies/English.srt");
+```
+
+Register a listener before adding sources. In
+`SubtitleTrackListener.onTracksChanged()`, enumerate `getTrackInfo(i)`. When
+the user chooses a row, call `trySelectTrack(info.getTrackIndex(), true)`.
+`getTrackIndex()` carries the stable native ID. `onSubtitleError(id, status)`
+identifies a failed request. UI callbacks run on the main thread.
+For a content provider, open a seekable asset and pass its length and offset
+through the descriptor overload:
+
+```java
+try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
+    if (asset != null) player.addSubtitleSource("English.srt", asset);
+}
+```
+
+## Source and lifecycle behavior
+
+| Input | Support |
+| --- | --- |
+| External SRT | UTF-8, optional BOM, CRLF/LF, multiline and overlapping cues. Full timing index supports forward and backward seeks. |
+| Embedded SubRip | Matroska UTF-8 blocks and timestamped SubRip packets from the FFmpeg demuxer. Selecting an embedded track drains packets already queued by the demuxer. Unselected tracks retain up to 256 recent packets each. Previously delivered cues remain in the player timeline. Matroska can also recover unseen spanning blocks when CueDuration and CueRelativePosition are present. Other inputs can miss an unseen cue which began before the seek point. |
+| Matroska ASS/SSA, WebVTT, PGS and VobSub | The Matroska demuxer publishes track metadata and raw subtitle packets. Playback currently supports selecting embedded SubRip. |
+| External Blu-ray PGS (.sup) | Requires GN `enable_ffmpeg=true`. Indexes the compressed file, replays from an epoch for random seeks, renders palette alpha, multiple rectangles and clear events. Cropped PGS objects are rejected. |
+| External transport | Local paths, file://, bounded seekable DataSource, HTTP(S) with a configured HTTP provider and known content length. Android content:// uses the descriptor overload. |
+
+The player keeps embedded track indices and gives external tracks separate IDs.
+AVPSubtitleDecoder runs on the existing player looper. It reads the selected
+embedded track from ContentSource and loads external tracks on its worker.
+The decoder owns track selection, the subtitle timeline, scheduling and
+SubtitleOutput. The player supplies playback state and the shared clock. Subtitle timing
+reads the same AVSyncController playback position used by the player. A wakeup
+rechecks that position. Pause and buffering suspend scheduled advances. Seek,
+rate, delay, and viewport changes cause reevaluation. Changing subtitles affects
+only subtitle state. Stop clears the presentation and retains ready external
+tracks for the next prepare. Reset/release invalidate pending work and discard
+the tracks.
+
+External file loading is bounded (64 MiB per file, 96 MiB in admitted file sizes
+per session). Text parsing has a smaller limit. The PGS backend retains compressed
+input and decodes display sets on demand. Supplied video/viewport coordinates
+and ordered bitmap cues can also carry future libass output.
+
+## Remaining work
+
+1. Share PGS decoding between .sup files and Matroska packets. Add a native PGS
+   backend and verify both inputs with `enable_ffmpeg=false`, including seek
+   recovery and clearing across display sets. Cropped PGS objects also need
+   support.
+2. Add styled SRT, WebVTT, TTML/IMSC1, and MP4 `tx3g` decoding or parsing.
+   Reuse text and layout handling across external files, MKV/WebM, and
+   MP4 `wvtt`/`stpp`. Add ASS/SSA rendering, including Matroska font
+   attachments and animation, through a separate libass integration.
+3. Add VobSub, DVB, and XSUB bitmap backends, including external IDX/SUB
+   pairing. Provide AVI and MPEG-PS readers for the sample files in builds
+   without FFmpeg, and verify their audio and video playback on Android.
+4. Add DVB and Teletext track discovery and PES handling in MPEG-TS, including
+   Teletext page 888. Extract CEA-608 and CEA-708 from H.264 SEI and decode the
+   selected caption service.
+5. Extend HLS with selectable subtitle renditions, caption services,
+   and segment timestamp mapping. Add a DASH source and subtitle AdaptationSet
+   handling, with subtitle reset and global timing across Period boundaries.
+
+Use the original `media-test-asserts/subtitle_tests` samples to verify track
+discovery, actual rendering, forward and backward seeks, and clearing. For
+timing checks, compare the displayed cue against the timestamp burned into
+the video.
+
+## Verification
+
+From the workspace root:
+
+```sh
+autoninja -C out/Default_Release
+out/Default_Release/media_unittests
+out/Default_Release/player_unittests
+python3 avp/test/run_player_integration.py host --out out/Default_Release
+autoninja -C out/Android_Release_arm64
+python3 avp/test/run_player_integration.py android --out out/Debug_arm64 --mode overlay
+```
+
+The host integration suite also downloads an external SRT from a local HTTP server, adds it while paused, selects it, and removes it.
+
+The Android test plays a black video on a SurfaceView, selects embedded text
+while paused, and reads the composed display pixels before and after deselection.
+On an Android 12 tablet, the sample suite also verified embedded English and
+Chinese SubRip switching while paused and following seeks, external English
+and UTF-8 BOM Chinese SRT, overlapping cues, and external PGS rendering,
+clearing, and restoration after a seek. SRT markup currently remains literal.
+All four Matroska samples reported their expected subtitle tracks. This
+enumeration check covered the ASS, WebVTT, PGS, and VobSub tracks.
+Secure surfaces, tunneled video and vendor HDR hardware planes require separate
+device validation.

@@ -13,6 +13,11 @@
 #include "base/net/http/curl_http_provider.h"
 #endif
 
+#if defined(AVE_TEST_FFMPEG_DEMUXER)
+#include "base/data_source/file_source.h"
+#include "media/modules/demuxer/ffmpeg/ffmpeg_demuxer_factory.h"
+#endif
+
 namespace ave::player {
 namespace {
 class VideoCounter : public media::VideoRender {
@@ -115,6 +120,83 @@ TEST_F(RealPlayerIntegrationTest, CompletionRestartPausedSeekStopAndReset) {
   EXPECT_EQ(player->Start(), INVALID_OPERATION);
   EXPECT_EQ(events->error, OK);
 }
+TEST_F(RealPlayerIntegrationTest, EmbeddedSubRipSurvivesPausedSeek) {
+  const char* path = std::getenv("AVP_TEST_SUBTITLED");
+  if (!path) {
+    GTEST_SKIP();
+  }
+  class Output final : public SubtitleOutput {
+   public:
+    void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+      const std::string text =
+          group->cues.size() == 1
+              ? std::get<std::string>(group->cues[0]->content)
+              : "";
+      visible = text == "Embedded caption"    ? 1
+                : text == "Later caption"     ? 2
+                : text == "Alternate caption" ? 3
+                                              : 0;
+    }
+    std::atomic<int> visible{0};
+  };
+  auto output = std::make_shared<Output>();
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(std::make_shared<VideoCounter>());
+  player->SetSubtitleOutput(output);
+  player->SetDataSource(path, {});
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  ASSERT_EQ(player->GetTrackCount(), 3U);
+  ASSERT_EQ(player->SelectTrack(1, true), OK);
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible.load(); }));
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  ASSERT_EQ(player->SelectTrack(2, true), OK);
+  EXPECT_EQ(output->visible.load(), 3);
+  ASSERT_EQ(player->SelectTrack(1, true), OK);
+  EXPECT_EQ(output->visible.load(), 1);
+  EXPECT_EQ(events->seek.load(), 0);
+  player->SeekTo(6000);
+  ASSERT_TRUE(Wait([&] { return events->seek == 1 && output->visible == 2; }));
+  ASSERT_EQ(player->SelectTrack(1, false), OK);
+  EXPECT_FALSE(output->visible);
+}
+
+#if defined(AVE_TEST_FFMPEG_DEMUXER)
+TEST(FFmpegSubtitleReadTest, NonBlockingReadOnlyConsumesInterleavedPackets) {
+  const char* path = std::getenv("AVP_TEST_SUBTITLED");
+  if (!path) {
+    GTEST_SKIP();
+  }
+  media::FFmpegDemuxerFactory factory;
+  auto demux = factory.CreateDemuxer(std::make_shared<base::FileSource>(path));
+  ASSERT_TRUE(demux);
+  auto video = demux->GetTrack(0);
+  auto subtitle = demux->GetTrack(1);
+  ASSERT_TRUE(video && subtitle);
+  ASSERT_EQ(video->Start(nullptr), OK);
+  ASSERT_EQ(subtitle->Start(nullptr), OK);
+  media::ReadOptions options;
+  options.SetNonBlocking();
+  std::shared_ptr<media::MediaFrame> packet;
+  EXPECT_EQ(subtitle->Read(packet, &options), WOULD_BLOCK);
+  // Advancing the video track enqueues the first interleaved subtitle.
+  do {
+    ASSERT_EQ(video->Read(packet, nullptr), OK);
+  } while (packet->meta()->pts().us() < 100000);
+  ASSERT_EQ(subtitle->Read(packet, &options), OK);
+  EXPECT_EQ(packet->meta()->pts().us(), 0);
+  EXPECT_EQ(packet->meta()->duration().us(), 1000000);
+  EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(packet->data()),
+                             packet->size()),
+            "Embedded caption");
+  EXPECT_EQ(subtitle->Read(packet, &options), WOULD_BLOCK);
+}
+#endif
+
 TEST_F(RealPlayerIntegrationTest, PublishesMp4TrackMetadata) {
   const char* path = std::getenv("AVP_TEST_TRACK_METADATA");
   if (!path) {
@@ -253,6 +335,46 @@ TEST_F(RealPlayerIntegrationTest, RapidSeeksRenderLatestTargetAndResume) {
 }
 
 #if defined(AVE_LINUX) && !defined(AVE_ANDROID)
+TEST_F(RealPlayerIntegrationTest, ExternalHttpSubRipDuringPause) {
+  const char* url = std::getenv("AVP_TEST_SUBTITLE_URL");
+  const char* video = std::getenv("AVP_TEST_SEEK_VIDEO");
+  if (!url || !video) {
+    GTEST_SKIP();
+  }
+  class Output final : public SubtitleOutput {
+   public:
+    void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+      visible = group->cues.size() == 1 &&
+                std::get<std::string>(group->cues.front()->content) ==
+                    "Embedded caption";
+    }
+    std::atomic<bool> visible{false};
+  };
+  auto output = std::make_shared<Output>();
+  player = Player::Builder()
+               .setHttpProvider(std::make_shared<base::net::CurlHttpProvider>())
+               .build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetSubtitleOutput(output);
+  player->SetVideoRender(std::make_shared<VideoCounter>());
+  player->SetDataSource(video, {});
+  player->Prepare();
+  player->Start();
+  ASSERT_TRUE(
+      Wait([&] { return player->GetState() == PlayerState::kPlaying; }));
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  int32_t id = player->AddSubtitleSource(url);
+  ASSERT_GE(id, 0);
+  ASSERT_TRUE(Wait([&] { return player->GetTrackCount() == 2U; }));
+  ASSERT_EQ(player->SelectTrack(id, true), OK);
+  EXPECT_TRUE(output->visible);
+  ASSERT_EQ(player->RemoveSubtitleSource(id), OK);
+  ASSERT_TRUE(
+      Wait([&] { return !output->visible && player->GetTrackCount() == 1U; }));
+  EXPECT_EQ(player->GetState(), PlayerState::kPaused);
+}
 TEST_F(RealPlayerIntegrationTest, HlsPlaysAcrossSegmentsAndSeeksBack) {
   const char* url = std::getenv("AVP_TEST_HLS_URL");
   if (!url) {

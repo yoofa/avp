@@ -23,6 +23,7 @@
 #include "content_source/content_source.h"
 #include "content_source/content_source_factory.h"
 #include "player_interface.h"
+#include "subtitle_output.h"
 
 namespace ave {
 namespace player {
@@ -202,6 +203,9 @@ class Player {
      * @param err OK on success, or an error code on failure.
      */
     virtual void OnPrepared(status_t err) {}
+
+    virtual void OnSubtitleTracksChanged() {}
+    virtual void OnSubtitleError(int32_t /*id*/, status_t /*error*/) {}
 
     virtual void OnDataSourceSet(status_t err) {}
 
@@ -440,10 +444,18 @@ class Player {
    */
   virtual status_t SetVolume(float left_volume, float right_volume) = 0;
 
-  /**
-   * @brief Gets the number of tracks in the media.
-   * @return The number of tracks.
-   */
+  // Returns a reserved track ID, or a negative status. Loading is asynchronous.
+  int32_t AddSubtitleSource(std::string name) {
+    return AddSubtitleSource(std::move(name), {});
+  }
+  virtual int32_t AddSubtitleSource(std::string name,
+                                    std::shared_ptr<DataSource> data) = 0;
+  virtual status_t RemoveSubtitleSource(int32_t id) = 0;
+  virtual status_t SetSubtitleOutput(
+      std::shared_ptr<SubtitleOutput> output) = 0;
+  virtual status_t SetSubtitleViewport(SubtitleViewport viewport) = 0;
+  virtual status_t SetSubtitleDelay(int64_t delay_us) = 0;
+  // GetTrackInfo enumerates dense indices. Select/remove use stable IDs.
   virtual size_t GetTrackCount() const = 0;
 
   /**
@@ -453,21 +465,24 @@ class Player {
    * @param index The track index.
    * @param selected Optional output for whether the track was selected when
    * the metadata was published. False if the track is not found.
+   * @param track_id Optional stable ID for SelectTrack and
+   * RemoveSubtitleSource.
    * @return Shared pointer to MediaMeta, or nullptr if not found.
    */
-  virtual std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
+  virtual std::shared_ptr<ave::media::MediaMeta>
+  GetTrackInfo(size_t index, bool* selected, int32_t* track_id) const = 0;
+  std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(
       size_t index,
-      bool* selected) const = 0;
-  std::shared_ptr<ave::media::MediaMeta> GetTrackInfo(size_t index) const {
-    return GetTrackInfo(index, nullptr);
+      bool* selected = nullptr) const {
+    return GetTrackInfo(index, selected, nullptr);
   }
 
   /**
    * @brief Selects or deselects the specified track on Player Looper.
-   * @param index The track index.
+   * @param index The stable track ID.
    * @param select True to select, false to deselect.
    * @return The Source result, or INVALID_OPERATION in an invalid state.
-   * Cannot be called on the Player Looper thread because it waits for a reply.
+   * Subtitle selections from a Player Looper callback are queued.
    */
   virtual status_t SelectTrack(size_t index, bool select) = 0;
 
