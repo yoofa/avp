@@ -182,9 +182,10 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
           break;
         case media::CodecId::AVE_CODEC_ID_WEBVTT:
           if (boxed_webvtt) {
-            for (const auto cue : media::Mp4WebVttPayloads(payload)) {
-              changed |= track.timeline->Add(start, start + duration,
-                                             media::WebVttPlainText(cue));
+            for (const auto& cue : media::Mp4WebVttCues(payload)) {
+              changed |= track.timeline->Add(
+                  start, start + duration, media::WebVttPlainText(cue.payload),
+                  cue.layout);
             }
           } else {
             changed |= track.timeline->Add(start, start + duration,
