@@ -209,6 +209,13 @@ class ContentSource {
     return ave::INVALID_OPERATION;
   }
 
+  // Sparse tracks with an independent index can start from the playhead.
+  virtual status_t SelectTrackAt(size_t track_index,
+                                 bool select,
+                                 int64_t /* position_us */) {
+    return SelectTrack(track_index, select);
+  }
+
   /**
    * @brief Seeks to the specified time position.
    * @param seek_time_us The time position to seek to in microseconds.

@@ -6,6 +6,7 @@
  */
 #include "generic_source.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -26,6 +27,7 @@ namespace player {
 
 namespace {
 const int32_t kDefaultPollBufferingIntervalUs = 1000000;
+constexpr int64_t kSubtitleReadAheadUs = 2000000;
 }  // namespace
 
 using ave::base::DataSource;
@@ -283,6 +285,12 @@ size_t GenericSource::GetTrackCount() const {
 }
 
 status_t GenericSource::SelectTrack(size_t track_index, bool select) {
+  return SelectTrackAt(track_index, select, -1);
+}
+
+status_t GenericSource::SelectTrackAt(size_t track_index,
+                                      bool select,
+                                      int64_t position_us) {
   {
     std::scoped_lock lock(lock_);
     if (!looper_ || track_index >= sources_.size() ||
@@ -296,6 +304,7 @@ status_t GenericSource::SelectTrack(size_t track_index, bool select) {
       std::make_shared<Message>(kWhatSelectTrack, shared_from_this());
   message->setInt64("track_index", static_cast<int64_t>(track_index));
   message->setInt32("select", select);
+  message->setInt64("position_us", position_us);
   std::shared_ptr<Message> response;
   status_t err = message->postAndWaitResponse(response);
   if (err == ave::OK) {
@@ -304,7 +313,9 @@ status_t GenericSource::SelectTrack(size_t track_index, bool select) {
   return err;
 }
 
-status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
+status_t GenericSource::OnSelectTrack(size_t track_index,
+                                      bool select,
+                                      int64_t position_us) {
   if (track_index >= sources_.size()) {
     return ave::INVALID_OPERATION;
   }
@@ -325,6 +336,7 @@ status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
   switch (stream_type) {
     case MediaType::SUBTITLE: {
       if (meta->codec() != media::CodecId::AVE_CODEC_ID_SUBRIP &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_MOV_TEXT &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_WEBVTT &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE) {
         return INVALID_OPERATION;
@@ -343,7 +355,8 @@ status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
             .source = source,
             .packet_source = std::make_shared<PacketSource>(meta)};
       }
-      ReadQueuedSubtitles();
+      const auto playhead = std::max<int64_t>(0, position_us);
+      ReadQueuedSubtitles(playhead, playhead);
       return OK;
     }
     case MediaType::AUDIO:
@@ -712,7 +725,13 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
       }
     }
     lock_.lock();
-    ReadQueuedSubtitles();
+    if (demuxer_->SeekAffectsAllTracks()) {
+      ReadQueuedSubtitles();
+    } else if (!media_packets.empty() &&
+               media_packets.back()->meta()->pts().IsFinite() &&
+               seek_time_us < 0) {
+      ReadQueuedSubtitles(media_packets.back()->meta()->pts().us());
+    }
     read_options.ClearSeekTo();
     if (track->packet_source == nullptr) {
       return INVALID_OPERATION;
@@ -741,16 +760,43 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
   return OK;
 }
 
-void GenericSource::ReadQueuedSubtitles() {
+void GenericSource::ReadQueuedSubtitles(int64_t horizon_us, int64_t seek_us) {
   if (!subtitle_track_.source) {
     return;
   }
-  // Sparse tracks share the A/V cursor. Only consume already demuxed packets.
+  const bool shared_cursor = demuxer_->SeekAffectsAllTracks();
   MediaSource::ReadOptions options;
-  options.SetNonBlocking();
-  std::shared_ptr<MediaFrame> frame;
+  if (shared_cursor) {
+    options.SetNonBlocking();
+  } else {
+    horizon_us =
+        std::clamp<int64_t>(horizon_us, 0, INT64_MAX - kSubtitleReadAheadUs) +
+        kSubtitleReadAheadUs;
+    if (seek_us >= 0) {
+      subtitle_read_through_us_ = -1;
+      options.SetSeekTo(seek_us, MediaSource::ReadOptions::SEEK_PREVIOUS_SYNC);
+    }
+  }
   bool queued = false;
-  while (subtitle_track_.source->Read(frame, &options) == OK && frame) {
+  for (int count = 0;
+       shared_cursor || (count < 64 && subtitle_read_through_us_ < horizon_us);
+       ++count) {
+    std::shared_ptr<MediaFrame> frame;
+    const auto source = subtitle_track_.source;
+    lock_.unlock();
+    const auto status = source->Read(frame, &options);
+    lock_.lock();
+    options.ClearSeekTo();
+    if (status != OK || !frame) {
+      if (!shared_cursor && status != WOULD_BLOCK) {
+        subtitle_read_through_us_ = INT64_MAX;
+      }
+      break;
+    }
+    if (!shared_cursor) {
+      subtitle_read_through_us_ =
+          frame->meta()->pts().us_or(subtitle_read_through_us_);
+    }
     subtitle_track_.packet_source->QueueAccessunit(frame);
     queued = true;
   }
@@ -799,6 +845,10 @@ status_t GenericSource::DoSeek(int64_t seek_time_us, SeekMode mode) {
     audio_last_dequeue_time_us_ = audio_time_us;
   }
 
+  if (!demuxer_->SeekAffectsAllTracks()) {
+    const auto landing_us = std::max<int64_t>(0, video_time_us);
+    ReadQueuedSubtitles(landing_us, landing_us);
+  }
   return ave::OK;
 }
 
@@ -838,7 +888,10 @@ void GenericSource::onMessageReceived(const std::shared_ptr<Message>& message) {
         int32_t select = 0;
         AVE_CHECK(message->findInt64("track_index", &track_index));
         AVE_CHECK(message->findInt32("select", &select));
-        err = OnSelectTrack(static_cast<size_t>(track_index), select != 0);
+        int64_t position_us = -1;
+        message->findInt64("position_us", &position_us);
+        err = OnSelectTrack(static_cast<size_t>(track_index), select != 0,
+                            position_us);
       } else {
         int64_t seek_time_us = -1;
         int32_t mode = -1;

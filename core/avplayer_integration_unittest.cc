@@ -45,6 +45,8 @@ class IntegrationEvents : public Player::Listener {
 };
 class RealPlayerIntegrationTest : public testing::Test {
  protected:
+  void ExerciseEmbeddedTracks(const char* path);
+
   bool Wait(const std::function<bool()>& condition) {
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds{10};
@@ -121,7 +123,14 @@ TEST_F(RealPlayerIntegrationTest, CompletionRestartPausedSeekStopAndReset) {
   EXPECT_EQ(events->error, OK);
 }
 TEST_F(RealPlayerIntegrationTest, EmbeddedSubRipSurvivesPausedSeek) {
-  const char* path = std::getenv("AVP_TEST_SUBTITLED");
+  ExerciseEmbeddedTracks(std::getenv("AVP_TEST_SUBTITLED"));
+}
+
+TEST_F(RealPlayerIntegrationTest, EmbeddedTx3gSurvivesPausedSeek) {
+  ExerciseEmbeddedTracks(std::getenv("AVP_TEST_TX3G"));
+}
+
+void RealPlayerIntegrationTest::ExerciseEmbeddedTracks(const char* path) {
   if (!path) {
     GTEST_SKIP();
   }

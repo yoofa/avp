@@ -146,6 +146,10 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
   if (!track.Ready()) {
     track.timeline = std::make_shared<media::SubtitleTimeline>();
   }
+  const auto format = play.source->GetTrackInfo(MediaType::SUBTITLE);
+  const bool boxed_webvtt =
+      format && format->track_info() &&
+      format->track_info()->description.codec_tag == "wvtt";
   std::shared_ptr<media::MediaFrame> frame;
   bool changed = false;
   while (play.source->DequeueAccessUnit(MediaType::SUBTITLE, frame) == OK &&
@@ -159,11 +163,25 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
                frame->data()) {
       const std::string_view payload(
           reinterpret_cast<const char*>(frame->data()), frame->size());
-      if (frame->meta()->codec() == media::CodecId::AVE_CODEC_ID_WEBVTT) {
-        changed |= track.timeline->Add(start, start + duration,
-                                       media::WebVttPlainText(payload));
-      } else {
-        changed |= track.timeline->Add(start, start + duration, payload);
+      switch (frame->meta()->codec()) {
+        case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
+          changed |= track.timeline->Add(start, start + duration,
+                                         media::Tx3gText(payload));
+          break;
+        case media::CodecId::AVE_CODEC_ID_WEBVTT:
+          if (boxed_webvtt) {
+            for (const auto cue : media::Mp4WebVttPayloads(payload)) {
+              changed |= track.timeline->Add(start, start + duration,
+                                             media::WebVttPlainText(cue));
+            }
+          } else {
+            changed |= track.timeline->Add(start, start + duration,
+                                           media::WebVttPlainText(payload));
+          }
+          break;
+        default:
+          changed |= track.timeline->Add(start, start + duration, payload);
+          break;
       }
     }
   }
@@ -517,7 +535,7 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select) {
   }
   if (embedded && select) {
     ReadEmbeddedSubtitles();
-    auto result = play.source->SelectTrack(id, true);
+    auto result = play.source->SelectTrackAt(id, true, play.position_us);
     if (result != OK) {
       return result;
     }

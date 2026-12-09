@@ -66,6 +66,9 @@ class GenericSource : public Handler, public ContentSource {
   std::shared_ptr<MediaMeta> GetTrackInfo(MediaType track_type) const override;
 
   status_t SelectTrack(size_t track_index, bool select) override;
+  status_t SelectTrackAt(size_t track_index,
+                         bool select,
+                         int64_t position_us) override;
 
  protected:
   void onMessageReceived(const std::shared_ptr<Message>& message) override;
@@ -96,8 +99,10 @@ class GenericSource : public Handler, public ContentSource {
                       int64_t seek_time_us = -1ll,
                       SeekMode seek_mode = SeekMode::SEEK_PREVIOUS_SYNC,
                       int64_t* first_pts_us = nullptr) REQUIRES(lock_);
-  status_t OnSelectTrack(size_t track_index, bool select) REQUIRES(lock_);
-  void ReadQueuedSubtitles() REQUIRES(lock_);
+  status_t OnSelectTrack(size_t track_index, bool select, int64_t position_us)
+      REQUIRES(lock_);
+  void ReadQueuedSubtitles(int64_t horizon_us = 0, int64_t seek_us = -1)
+      REQUIRES(lock_);
   status_t DoSeek(int64_t seek_time_us, SeekMode mode) REQUIRES(lock_);
 
   void SchedulePollBuffering() REQUIRES(lock_);
@@ -134,6 +139,7 @@ class GenericSource : public Handler, public ContentSource {
   Track subtitle_track_ GUARDED_BY(lock_);
   Track video_track_ GUARDED_BY(lock_);
 
+  int64_t subtitle_read_through_us_ GUARDED_BY(lock_) = -1;
   int64_t audio_last_dequeue_time_us_ GUARDED_BY(lock_);
   int64_t video_last_dequeue_time_us_ GUARDED_BY(lock_);
   uint64_t pending_read_buffer_types_ GUARDED_BY(lock_);

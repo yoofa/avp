@@ -61,13 +61,16 @@ def run_host(args, fixtures):
     alternate.write_text("1\n00:00:00,000 --> 00:00:07,500\nAlternate caption\n", encoding="utf-8")
     ffmpeg("-i", seek_mp4, "-i", subtitles, "-i", alternate, "-map", "0:v",
            "-map", "1:s", "-map", "2:s", "-c", "copy", "-cluster_time_limit", "1000", subtitled)
+    tx3g = fixtures / "captions.mp4"
+    ffmpeg("-i", seek_mp4, "-i", subtitles, "-i", alternate, "-map", "0:v",
+           "-map", "1:s", "-map", "2:s", "-c:v", "copy", "-c:s", "mov_text", tx3g)
     for playlist, segment_format in (("fmp4", "fmp4"), ("ts", "mpegts")):
         ffmpeg("-i", seek_mp4, "-c", "copy", "-f", "hls", "-hls_time", "2",
                "-hls_playlist_type", "vod", "-hls_segment_type", segment_format,
                "-hls_flags", "single_file", fixtures / f"{playlist}.m3u8")
 
     env = os.environ.copy()
-    env.update(AVP_TEST_SUBTITLED=str(subtitled), AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
+    env.update(AVP_TEST_SUBTITLED=str(subtitled), AVP_TEST_TX3G=str(tx3g), AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
                AVP_TEST_SEEK_VIDEO=str(seek_mp4), AVP_TEST_TRACK_METADATA=str(multi))
     print("\n=== MP4 playback ===", flush=True)
     run(binary, env=env, timeout=120)
