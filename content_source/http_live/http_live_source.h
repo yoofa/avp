@@ -9,6 +9,7 @@
 #define AVP_CONTENT_SOURCE_HTTP_LIVE_HTTP_LIVE_SOURCE_H_
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -65,11 +66,28 @@ class HttpLiveSource : public ContentSource {
   std::shared_ptr<media::MediaMeta> GetTrackInfo(
       MediaType track_type) const override;
   status_t SelectTrack(size_t track_index, bool select) override;
+  status_t SelectTrackAt(size_t track_index,
+                         bool select,
+                         int64_t position_us) override;
   status_t SeekTo(int64_t seek_time_us, SeekMode mode) override;
   bool IsStreaming() const override;
   status_t FeedMoreESData() override;
 
  private:
+  class SubtitleLoader;
+
+  struct SubtitleTrack {
+    size_t index = 0;
+    std::string uri;
+    std::shared_ptr<media::MediaMeta> format;
+  };
+
+  struct TimestampAnchor {
+    int64_t transport_us;
+    int64_t media_us;
+    bool is_mpeg_ts;
+  };
+
   struct TrackState {
     size_t index = 0;
     MediaType media_type = MediaType::UNKNOWN;
@@ -86,6 +104,7 @@ class HttpLiveSource : public ContentSource {
     isobmff::Movie init_movie;
     http_live::InitSegmentInfo init_segment;
     std::optional<int64_t> fragment_timestamp_offset_us;
+    bool subtitle_anchor_set = false;
     int32_t next_segment_sequence = 0;
     int64_t next_segment_start_time_us = 0;
     int64_t next_playlist_refresh_time_us = 0;
@@ -103,7 +122,8 @@ class HttpLiveSource : public ContentSource {
                              const http_live::MediaPlaylistSegment& segment,
                              int64_t segment_start_time_us);
   status_t LoadTsSegmentLocked(const std::shared_ptr<DataSource>& data_source,
-                               int64_t segment_start_time_us);
+                               int64_t segment_start_time_us,
+                               bool update_subtitle_anchor);
   status_t LoadFragmentedSegmentLocked(
       StreamState& stream,
       const http_live::MediaPlaylistSegment& segment,
@@ -118,7 +138,7 @@ class HttpLiveSource : public ContentSource {
       MediaType media_type,
       const std::shared_ptr<media::mpeg2ts::PacketSource>& source,
       int64_t segment_start_time_us);
-  void NormalizeTsFrameTimestampLocked(
+  static void NormalizeTsFrameTimestampLocked(
       TrackState* track,
       const std::shared_ptr<media::MediaFrame>& frame,
       int64_t segment_start_time_us);
@@ -134,6 +154,8 @@ class HttpLiveSource : public ContentSource {
                                       std::shared_ptr<PacketSource> source);
   status_t FinishPrepareLocked();
   void ResetLocked();
+  void ResetSubtitleQueueLocked(int64_t position_us);
+  void RequestSubtitlesLocked();
 
   std::shared_ptr<HTTPProvider> http_provider_;
 
@@ -144,6 +166,13 @@ class HttpLiveSource : public ContentSource {
   StreamState primary_stream_;
   StreamState audio_stream_;
   http_live::Playlist playlist_;
+  std::vector<SubtitleTrack> subtitle_tracks_;
+  std::optional<size_t> selected_subtitle_;
+  std::map<int64_t, TimestampAnchor> subtitle_anchors_;
+  std::optional<int64_t> program_date_origin_us_;
+  int64_t subtitle_position_us_ = 0;
+  std::shared_ptr<PacketSource> subtitle_packet_source_;
+  std::unique_ptr<SubtitleLoader> subtitle_loader_;
 
   int64_t duration_us_ = -1;
   bool prepared_ = false;

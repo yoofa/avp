@@ -9,6 +9,7 @@
 #define AVP_CONTENT_SOURCE_HTTP_LIVE_PLAYLIST_PARSER_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,11 +25,15 @@ struct VariantPlaylistItem {
   int64_t average_bandwidth_bps = -1;
   std::string codecs;
   std::string audio_group_id;
+  std::string subtitle_group_id;
 };
 
 struct MediaRendition {
   std::string group_id;
   std::string uri;
+  std::string name;
+  std::string language;
+  bool is_forced = false;
   bool is_default = false;
   bool autoselect = false;
 };
@@ -44,7 +49,9 @@ struct MediaPlaylistSegment {
   std::string uri;
   int64_t duration_us = 0;
   int32_t sequence = 0;
+  std::optional<int64_t> program_date_time_us;
   bool discontinuity = false;
+  bool gap = false;
   int64_t byterange_offset = -1;
   int64_t byterange_length = -1;
   InitSegmentInfo init_segment;
@@ -62,6 +69,7 @@ struct Playlist {
 
   std::vector<VariantPlaylistItem> variants;
   std::vector<MediaRendition> audio_renditions;
+  std::vector<MediaRendition> subtitle_renditions;
   std::vector<MediaPlaylistSegment> segments;
 };
 

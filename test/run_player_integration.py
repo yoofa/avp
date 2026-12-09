@@ -107,6 +107,46 @@ def run_host(args, fixtures):
     env["AVP_TEST_SEEK_VIDEO"] = str(seek_fragmented)
     run(binary, "--gtest_filter=*SeekLands*:*RapidSeeks*", env=env, timeout=120)
 
+    if args.subtitle_fixtures:
+        (fixtures / "hls-subtitles").symlink_to(
+            args.subtitle_fixtures.resolve() / "hls", target_is_directory=True
+        )
+        live = fixtures / "webvtt-live"
+        live.mkdir()
+        (live / "master.m3u8").write_text(
+            "#EXTM3U\n#EXT-X-VERSION:4\n"
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",'
+            'LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=350000,CODECS="avc1.64001f,mp4a.40.2",'
+            'SUBTITLES="subs"\nvideo.m3u8\n',
+            encoding="utf-8",
+        )
+        (live / "video.m3u8").write_text(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n"
+            "#EXT-X-MEDIA-SEQUENCE:101\n"
+            "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T04:00:06Z\n"
+            "#EXTINF:6.000,\n../hls-subtitles/webvtt/seg_001.ts\n",
+            encoding="utf-8",
+        )
+        (live / "subs.m3u8").write_text(
+            "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n"
+            "#EXT-X-MEDIA-SEQUENCE:40\n"
+            "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T12:00:00.000+08:00\n"
+            "#EXTINF:6.000,\n#EXT-X-GAP\nmissing.vtt\n"
+            '#EXT-X-MAP:URI="header.vtt"\n'
+            "#EXTINF:6.000,\ncaption.vtt\n",
+            encoding="utf-8",
+        )
+        # The map is one second before rollover. The TS fragment starts
+        # about 7.48 seconds after rollover, so this cue begins around 0.8 s.
+        (live / "header.vtt").write_text(
+            "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:8589844592,LOCAL:00:00:00.000\n",
+            encoding="utf-8",
+        )
+        (live / "caption.vtt").write_text(
+            "00:00:09.280 --> 00:00:13.680\nLive cue #02\n",
+            encoding="utf-8",
+        )
     handler = partial(SimpleHTTPRequestHandler, directory=fixtures)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -121,6 +161,16 @@ def run_host(args, fixtures):
                 print(f"\n=== HLS ({playlist}) ===", flush=True)
                 env["AVP_TEST_HLS_URL"] = f"http://127.0.0.1:{server.server_port}/{playlist}.m3u8"
                 run(binary, "--gtest_filter=*HlsPlaysAcrossSegments*", env=env, timeout=60)
+            if args.subtitle_fixtures:
+                for rendition in ("hls-subtitles/webvtt", "hls-subtitles/imsc1",
+                                  "webvtt-live"):
+                    print(f"\n=== HLS subtitles ({rendition}) ===", flush=True)
+                    env["AVP_TEST_HLS_SUBTITLE_URL"] = (
+                        f"http://127.0.0.1:{server.server_port}/"
+                        f"{rendition}/master.m3u8"
+                    )
+                    run(binary, "--gtest_filter=*HlsSubtitleRendition*",
+                        env=env, timeout=60)
         finally:
             server.shutdown()
             thread.join()

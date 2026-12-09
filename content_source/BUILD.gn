@@ -38,6 +38,7 @@ ave_library("http_live_content_source") {
     "//media/foundation:media_source",
     "//media/modules/demuxer/isobmff",
     "//media/modules/mpeg2ts",
+    "//media/subtitle",
   ]
 }
 

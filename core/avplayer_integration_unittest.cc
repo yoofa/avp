@@ -537,6 +537,94 @@ TEST_F(RealPlayerIntegrationTest, ExternalHttpSubtitleDuringPause) {
       Wait([&] { return !output->visible && player->GetTrackCount() == 1U; }));
   EXPECT_EQ(player->GetState(), PlayerState::kPaused);
 }
+TEST_F(RealPlayerIntegrationTest, HlsSubtitleRenditionSwitchAndSeek) {
+  const char* url = std::getenv("AVP_TEST_HLS_SUBTITLE_URL");
+  if (!url) {
+    GTEST_SKIP();
+  }
+  const bool live =
+      std::string_view(url).find("/webvtt-live/") != std::string_view::npos;
+  const bool webvtt =
+      std::string_view(url).find("/webvtt/") != std::string_view::npos;
+  class Output final : public SubtitleOutput {
+   public:
+    void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+      int value = 0;
+      for (const auto& cue : group->cues) {
+        const auto* text = std::get_if<std::string>(&cue->content);
+        if (text && text->find("#01") != std::string::npos) {
+          value = text->find("[HLS-VTT 中文]") != std::string::npos ? 2 : 1;
+        } else if (text && text->find("#02") != std::string::npos) {
+          visible_position_us = group->position_us;
+          value = 5;
+        } else if (text && text->find("#04") != std::string::npos) {
+          value = 4;
+        }
+      }
+      visible = value;
+    }
+    std::atomic<int> visible{0};
+    std::atomic<int64_t> visible_position_us{-1};
+  };
+  auto output = std::make_shared<Output>();
+  player = Player::Builder()
+               .setHttpProvider(std::make_shared<base::net::CurlHttpProvider>())
+               .build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetSubtitleOutput(output);
+  player->SetVideoRender(std::make_shared<VideoCounter>());
+  player->SetDataSource(url, {});
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  ASSERT_EQ(player->GetTrackCount(), webvtt ? 4U : 3U);
+  bool selected = false;
+  auto track = player->GetTrackInfo(2, &selected);
+  ASSERT_TRUE(track && track->track_info());
+  EXPECT_EQ(track->stream_type(), MediaType::SUBTITLE);
+  EXPECT_EQ(track->track_info()->description.language, "en");
+  EXPECT_TRUE(selected);
+  player->Start();
+  if (live) {
+    ASSERT_TRUE(Wait([&] { return output->visible == 5; })) << events->error;
+    EXPECT_GE(output->visible_position_us, 700'000);
+    EXPECT_LT(output->visible_position_us, 2'000'000);
+    return;
+  }
+  ASSERT_TRUE(Wait([&] { return output->visible == 1; })) << events->error;
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  if (webvtt) {
+    ASSERT_EQ(player->SelectTrack(3, true), OK);
+    ASSERT_TRUE(Wait([&] { return output->visible == 2; }));
+    EXPECT_EQ(events->seek, 0);
+    ASSERT_EQ(player->SelectTrack(2, true), OK);
+    ASSERT_TRUE(Wait([&] { return output->visible == 1; }));
+  }
+
+  ASSERT_EQ(player->SeekTo(19000), OK);
+  ASSERT_TRUE(Wait([&] { return events->seek == 1; }));
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible == 4; })) << events->error;
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  ASSERT_EQ(player->SeekTo(1200), OK);
+  ASSERT_TRUE(Wait([&] { return events->seek == 2; }));
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible == 1; })) << events->error;
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  ASSERT_EQ(player->SelectTrack(2, false), OK);
+  EXPECT_EQ(output->visible, 0);
+
+  ASSERT_EQ(player->StopSync(), OK);
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 2; }));
+  EXPECT_EQ(player->GetTrackCount(), webvtt ? 4U : 3U);
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible == 1; })) << events->error;
+}
+
 TEST_F(RealPlayerIntegrationTest, HlsPlaysAcrossSegmentsAndSeeksBack) {
   const char* url = std::getenv("AVP_TEST_HLS_URL");
   if (!url) {

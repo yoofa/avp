@@ -103,6 +103,7 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | External TTML/IMSC1 and MP4 `stpp` | UTF-8 timed paragraphs, line breaks, overlapping cues, and percentage-based regions with vertical placement. MP4 cues are clipped to each sample's presentation interval. Supports TTML media time, including clock expressions with frames and subframes and h/m/s/ms/f/t offsets. Dynamic span timing, style rendering, SMPTE timecodes and wall-clock timing remain pending. |
 | MP4 `tx3g` and `wvtt` | Plain cue text using sample timestamps and durations. MP4 `tx3g` supports UTF-8 and BOM-marked UTF-16. Boxed WebVTT carries multiple cues and supports percentage-based cue placement and sizing. The indexed subtitle track can seek independently from audio and video. Text styles and tx3g placement remain pending. |
 | External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. External WebVTT supports percentage-based `line`, `position`, and `size`, with cue box anchors. Regions, line-number placement, vertical text, inline style, and timed spans remain pending. |
+| HLS subtitle renditions | The selected variant exposes its `EXT-X-MEDIA:TYPE=SUBTITLES` tracks. WebVTT supports `X-TIMESTAMP-MAP`, MPEGTS rollover, and an optional shared header. CMAF/fMP4 `stpp` supports IMSC1 text. The subtitle worker reads only the selected rendition and replaces its packet queue on switch or VOD seek. Live windows can align by `EXT-X-PROGRAM-DATE-TIME` when both playlists provide it. |
 | Blu-ray PGS (.sup and Matroska) | Native C++ decoding with or without FFmpeg. Assembles display sets from packets and supports palette alpha, multiple rectangles, source-object cropping and clear events. Matroska seek recovery uses cue positions and replays up to 64 preceding packets per track. Files without suitable cues may recover only at the next self-contained display set. |
 | External transport | Local paths, file://, bounded seekable DataSource, HTTP(S) with a configured HTTP provider and known content length. Android content:// uses the descriptor overload. |
 
@@ -135,9 +136,11 @@ and ordered bitmap cues also carry the libass output.
 4. Add DVB and Teletext track discovery and PES handling in MPEG-TS, including
    Teletext page 888. Extract CEA-608 and CEA-708 from H.264 SEI and decode the
    selected caption service.
-5. Extend HLS with selectable subtitle renditions, caption services,
-   and segment timestamp mapping. Add a DASH source and subtitle AdaptationSet
-   handling, with subtitle reset and global timing across Period boundaries.
+5. Expose HLS `CLOSED-CAPTIONS` services after implementing the in-band
+   CEA-608/708 decoder. Verify long-running live renditions and playlists
+   without a shared program-date-time anchor.
+6. Add a DASH source and subtitle AdaptationSet handling, with subtitle reset
+   and global timing across Period boundaries.
 
 Use the original `media-test-asserts/subtitle_tests` samples to verify track
 discovery, actual rendering, forward and backward seeks, and clearing. For
@@ -153,7 +156,7 @@ autoninja -C out/Default_Release
 out/Default_Release/media_unittests
 out/Default_Release/player_unittests
 python3 avp/test/run_player_integration.py host --out out/Default_Release
-# Optionally verify original bitmap samples.
+# Optionally verify original bitmap and HLS subtitle samples.
 python3 avp/test/run_player_integration.py host --out out/Default_Release \
   --subtitle-fixtures ../media-test-asserts/subtitle_tests
 autoninja -C out/Android_Release_arm64
@@ -162,6 +165,12 @@ python3 avp/test/run_player_integration.py android --out out/Debug_arm64 --mode 
 ```
 
 The host integration suite tests UTF-8 SRT, UTF-16 SRT and TTML from a local HTTP server. It adds and selects each track while paused, seeks forward and backward, then verifies that removing the track clears the caption.
+
+With the optional fixtures, the host suite also checks HLS WebVTT and IMSC1
+default selection, paused WebVTT track switching, turning subtitles off,
+seeking in both directions, and preparing again after stop. A live WebVTT case
+checks a shared header, timestamp rollover, and alignment across different
+playlist sequence numbers and time zones.
 
 The Android overlay tests check automatic language selection and read composed
 SurfaceView pixels before and after deselection and reselection while paused.

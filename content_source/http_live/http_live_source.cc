@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -23,6 +24,7 @@
 #include "media/foundation/media_mimes.h"
 #include "media/modules/mpeg2ts/packet_source.h"
 #include "media/modules/mpeg2ts/ts_parser.h"
+#include "media/subtitle/subtitle.h"
 
 namespace ave {
 namespace player {
@@ -124,6 +126,80 @@ class MemoryDataSource : public DataSource {
   std::vector<uint8_t> data_;
   off64_t position_ = 0;
 };
+
+using HttpHeaders = std::unordered_map<std::string, std::string>;
+
+status_t FetchBytes(const std::shared_ptr<HTTPProvider>& provider,
+                    const HttpHeaders& headers,
+                    const std::string& url,
+                    off64_t offset,
+                    int64_t length,
+                    std::vector<uint8_t>& data,
+                    size_t limit) {
+  if (!provider) {
+    return NO_INIT;
+  }
+  if (offset < 0 || (length > 0 && std::cmp_greater(length, limit))) {
+    return BAD_VALUE;
+  }
+  auto connection = provider->CreateConnection();
+  if (!connection || !connection->Connect(url.c_str(), headers)) {
+    return UNKNOWN_ERROR;
+  }
+
+  if (length > 0) {
+    data.reserve(static_cast<size_t>(length));
+  } else {
+    const off64_t size = connection->GetSize();
+    if (size > offset && std::cmp_less_equal(size - offset, limit)) {
+      data.reserve(static_cast<size_t>(size - offset));
+    }
+  }
+
+  data.clear();
+  std::array<uint8_t, 32 * 1024> chunk{};
+  off64_t read_offset = offset;
+  int64_t remaining = length;
+  for (;;) {
+    size_t request_size = chunk.size();
+    if (remaining == 0) {
+      break;
+    }
+    if (remaining > 0) {
+      request_size =
+          std::min<size_t>(request_size, static_cast<size_t>(remaining));
+    }
+
+    ssize_t bytes_read =
+        connection->ReadAt(read_offset, chunk.data(), request_size);
+    if (bytes_read < 0) {
+      connection->Disconnect();
+      return UNKNOWN_ERROR;
+    }
+    if (bytes_read == 0) {
+      break;
+    }
+    if (std::cmp_greater(bytes_read, limit - data.size()) ||
+        read_offset > std::numeric_limits<off64_t>::max() - bytes_read) {
+      connection->Disconnect();
+      return media::ERROR_OUT_OF_RANGE;
+    }
+    data.insert(data.end(), chunk.begin(), chunk.begin() + bytes_read);
+    read_offset += bytes_read;
+    if (remaining > 0) {
+      remaining -= bytes_read;
+    }
+  }
+  connection->Disconnect();
+
+  if (length > 0 && std::cmp_less(data.size(), length)) {
+    AVE_LOG(LS_ERROR) << "HttpLiveSource short read: url=" << url
+                      << " offset=" << offset << " length=" << length
+                      << " actual=" << data.size();
+    return UNKNOWN_ERROR;
+  }
+  return OK;
+}
 
 std::shared_ptr<media::MediaMeta> CloneMeta(
     const std::shared_ptr<media::MediaMeta>& meta) {
@@ -261,6 +337,13 @@ class TsSegmentExtractor {
     }
   }
 
+  std::optional<int64_t> FirstPtsUs() const {
+    if (parser_->PTSTimeDeltaEstablished()) {
+      return parser_->GetFirstPTSTimeUs();
+    }
+    return {};
+  }
+
  private:
   void SignalParserEOS(status_t result) {
     if (!eos_signaled_ && parser_) {
@@ -363,10 +446,300 @@ class TsSegmentExtractor {
 
 }  // namespace
 
+class HttpLiveSource::SubtitleLoader {
+ public:
+  struct Request {
+    std::shared_ptr<PacketSource> packets;
+    std::weak_ptr<Notify> callback;
+    std::string uri;
+    HttpHeaders headers;
+    int64_t position_us = 0;
+    int64_t horizon_us = 0;
+    std::map<int64_t, TimestampAnchor> anchors;
+    std::optional<int64_t> program_date_origin_us;
+  };
+
+  explicit SubtitleLoader(std::shared_ptr<HTTPProvider> provider)
+      : provider_(std::move(provider)),
+        worker_([this](std::stop_token stop) { Run(stop); }) {}
+
+  void RequestLoad(Request request) {
+    {
+      std::scoped_lock lock(mutex_);
+      pending_ = std::move(request);
+    }
+    wake_.notify_one();
+  }
+
+ private:
+  struct State {
+    std::shared_ptr<PacketSource> packets;
+    http_live::Playlist playlist;
+    size_t index = 0;
+    int64_t segment_start_us = 0;
+    int64_t refresh_us = 0;
+    http_live::InitSegmentInfo init_segment;
+    isobmff::Movie movie;
+    std::string webvtt_header;
+  };
+
+  bool IsCurrent(const Request& request, std::stop_token stop) {
+    std::scoped_lock lock(mutex_);
+    return !stop.stop_requested() &&
+           (!pending_ || pending_->packets == request.packets);
+  }
+
+  status_t Refresh(const Request& request, State& state) {
+    constexpr size_t kMaxPlaylistBytes = 2 * 1024 * 1024;
+    std::vector<uint8_t> bytes;
+    const auto fetched = FetchBytes(provider_, request.headers, request.uri, 0,
+                                    -1, bytes, kMaxPlaylistBytes);
+    if (fetched != OK || bytes.empty()) {
+      return fetched != OK ? fetched : BAD_VALUE;
+    }
+    http_live::Playlist playlist;
+    const auto parsed = http_live::ParsePlaylist(
+        request.uri,
+        {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, playlist);
+    if (parsed != OK || playlist.is_master || playlist.is_encrypted) {
+      return parsed != OK ? parsed
+                          : static_cast<status_t>(media::ERROR_UNSUPPORTED);
+    }
+    if (!state.playlist.segments.empty()) {
+      // Continue from the same sequence when a live rendition slides.
+      const int64_t next =
+          state.playlist.media_sequence + static_cast<int64_t>(state.index);
+      const int64_t delta = next - playlist.media_sequence;
+      if (delta < 0 && state.playlist.target_duration_us > 0) {
+        state.segment_start_us -= delta * state.playlist.target_duration_us;
+      }
+      state.index = static_cast<size_t>(std::max<int64_t>(0, delta));
+    }
+    if (playlist.is_live && request.program_date_origin_us &&
+        state.index <= playlist.segments.size()) {
+      int64_t elapsed_us = 0;
+      int64_t index_offset_us = 0;
+      std::optional<int64_t> wall_origin_us;
+      for (size_t i = 0; i < playlist.segments.size(); ++i) {
+        const auto& segment = playlist.segments[i];
+        if (!wall_origin_us && segment.program_date_time_us) {
+          wall_origin_us = *segment.program_date_time_us - elapsed_us;
+        }
+        if (i < state.index) {
+          index_offset_us += segment.duration_us;
+        }
+        elapsed_us += segment.duration_us;
+      }
+      if (wall_origin_us) {
+        state.segment_start_us =
+            *wall_origin_us - *request.program_date_origin_us + index_offset_us;
+      }
+    }
+    state.refresh_us =
+        base::TimeMicros() +
+        std::max<int64_t>(500'000, playlist.target_duration_us / 2);
+    state.playlist = std::move(playlist);
+    return OK;
+  }
+
+  static int64_t TimestampOffset(const Request& request,
+                                 int64_t segment_start_us,
+                                 std::optional<media::WebVttTimestampMap> map) {
+    constexpr int64_t kWrapUs = (int64_t{1} << 33) * 100 / 9;
+    auto it = request.anchors.upper_bound(segment_start_us);
+    if (it == request.anchors.begin()) {
+      return map ? map->transport_us - map->local_us : 0;
+    }
+    const auto& anchor = std::prev(it)->second;
+    if (!anchor.is_mpeg_ts || !map) {
+      return anchor.media_us - anchor.transport_us -
+             (map ? map->local_us - map->transport_us : 0);
+    }
+    // MPEGTS wraps every 2^33 ticks. Unwrap near the current segment
+    // because a live presentation can outlast half the wrap interval.
+    const int64_t expected_transport_us =
+        anchor.transport_us + (segment_start_us - anchor.media_us);
+    int64_t delta = (map->transport_us - expected_transport_us) % kWrapUs;
+    if (delta < -kWrapUs / 2) {
+      delta += kWrapUs;
+    } else if (delta > kWrapUs / 2) {
+      delta -= kWrapUs;
+    }
+    return segment_start_us + delta - map->local_us;
+  }
+
+  static bool IsWebVtt(std::string_view text) {
+    return text.starts_with("WEBVTT") || text.starts_with("\xef\xbb\xbfWEBVTT");
+  }
+
+  status_t LoadSegment(const Request& request,
+                       State& state,
+                       const http_live::MediaPlaylistSegment& segment) {
+    constexpr size_t kMaxSubtitleBytes = 8 * 1024 * 1024;
+    std::vector<uint8_t> bytes;
+    const auto fetch = [&](const auto& item, std::vector<uint8_t>& data) {
+      return FetchBytes(provider_, request.headers, item.uri,
+                        std::max<int64_t>(0, item.byterange_offset),
+                        item.byterange_length, data, kMaxSubtitleBytes);
+    };
+    if (state.init_segment != segment.init_segment) {
+      state.movie = {};
+      state.webvtt_header.clear();
+      if (!segment.init_segment.uri.empty()) {
+        std::vector<uint8_t> header_bytes;
+        auto err = fetch(segment.init_segment, header_bytes);
+        if (err != OK || header_bytes.empty()) {
+          return err != OK ? err : BAD_VALUE;
+        }
+        const std::string_view header(
+            reinterpret_cast<const char*>(header_bytes.data()),
+            header_bytes.size());
+        if (IsWebVtt(header)) {
+          state.webvtt_header = header;
+        } else {
+          MemoryDataSource init(segment.init_segment.uri,
+                                std::move(header_bytes));
+          err = isobmff::ParseInitializationSegment(&init, state.movie);
+          if (err != OK) {
+            return err;
+          }
+        }
+      }
+      state.init_segment = segment.init_segment;
+    }
+    auto err = fetch(segment, bytes);
+    if (err != OK || bytes.empty()) {
+      return err;
+    }
+    if (!state.webvtt_header.empty() || state.init_segment.uri.empty()) {
+      const std::string_view text(reinterpret_cast<const char*>(bytes.data()),
+                                  bytes.size());
+      std::string document;
+      if (IsWebVtt(text)) {
+        document = text;
+      } else if (!state.webvtt_header.empty()) {
+        document = state.webvtt_header;
+        if (!document.ends_with("\n\n") && !document.ends_with("\r\n\r\n")) {
+          document += document.ends_with('\n') ? "\n" : "\n\n";
+        }
+        document += text;
+      } else {
+        return media::ERROR_MALFORMED;
+      }
+      auto frame =
+          media::MediaFrame::CreateShared(document.size(), MediaType::SUBTITLE);
+      std::memcpy(frame->data(), document.data(), document.size());
+      frame->meta()
+          ->SetCodec(media::CodecId::AVE_CODEC_ID_WEBVTT)
+          .SetPts(base::Timestamp::Micros(
+              std::max<int64_t>(0, state.segment_start_us)))
+          .SetDuration(base::TimeDelta::Micros(segment.duration_us));
+      frame->meta()->sample_info()->other().subtitle_time_offset_us =
+          TimestampOffset(request, state.segment_start_us,
+                          media::ReadWebVttTimestampMap(document));
+      return state.packets->QueueAccessunit(std::move(frame));
+    }
+    MemoryDataSource data(segment.uri, std::move(bytes));
+    auto fragments = state.movie.fragment_defaults;
+    err = isobmff::IndexMediaSegment(&data, fragments);
+    if (err != OK) {
+      return err;
+    }
+    const auto offset = TimestampOffset(request, state.segment_start_us, {});
+    for (const auto& track : state.movie.tracks) {
+      const auto fragment = fragments.find(track.id);
+      if (track.meta->codec() != media::CodecId::AVE_CODEC_ID_TTML ||
+          fragment == fragments.end()) {
+        continue;
+      }
+      for (const auto& sample : fragment->second.samples) {
+        std::shared_ptr<media::MediaFrame> frame;
+        err = isobmff::ReadIndexedSample(&data, sample, *track.meta, frame);
+        if (err != OK) {
+          return err;
+        }
+        auto* meta = frame->meta();
+        const int64_t start = sample.pts_us + offset;
+        const int64_t end = start + sample.duration_us;
+        if (end <= 0) {
+          continue;
+        }
+        const int64_t clipped_start = std::max<int64_t>(0, start);
+        meta->SetPts(base::Timestamp::Micros(clipped_start))
+            .SetDuration(base::TimeDelta::Micros(end - clipped_start));
+        meta->sample_info()->other().subtitle_time_offset_us = offset;
+        state.packets->QueueAccessunit(std::move(frame));
+      }
+    }
+    return OK;
+  }
+
+  void Load(const Request& request, State& state, std::stop_token stop) {
+    if (state.playlist.segments.empty() ||
+        (state.index >= state.playlist.segments.size() &&
+         state.playlist.is_live && base::TimeMicros() >= state.refresh_us)) {
+      if (const auto err = Refresh(request, state); err != OK) {
+        AVE_LOG(LS_WARNING) << "[SUBTITLE] HLS playlist read failed: " << err;
+        return;
+      }
+    }
+    while (state.index < state.playlist.segments.size() &&
+           state.segment_start_us < request.horizon_us &&
+           IsCurrent(request, stop)) {
+      const auto& segment = state.playlist.segments[state.index++];
+      const int64_t segment_end = state.segment_start_us + segment.duration_us;
+      if (segment_end > request.position_us && !segment.gap) {
+        const auto err = LoadSegment(request, state, segment);
+        if (err != OK) {
+          AVE_LOG(LS_WARNING) << "[SUBTITLE] HLS segment read failed: sequence="
+                              << segment.sequence << " status=" << err;
+        } else if (auto callback = request.callback.lock();
+                   callback && IsCurrent(request, stop)) {
+          callback->OnFetchData(MediaType::SUBTITLE);
+        }
+      }
+      state.segment_start_us = segment_end;
+    }
+  }
+
+  void Run(std::stop_token stop) {
+    State state;
+    for (;;) {
+      Request request;
+      {
+        std::unique_lock lock(mutex_);
+        if (!wake_.wait(lock, stop, [this] { return pending_.has_value(); })) {
+          break;
+        }
+        request = std::move(*pending_);
+        pending_.reset();
+      }
+      // A seek or selection installs a new queue. In-flight downloads can only
+      // write to their old queue and never publish cues to the new selection.
+      if (state.packets != request.packets) {
+        state = {.packets = request.packets};
+      }
+      if (request.packets) {
+        Load(request, state, stop);
+      }
+    }
+  }
+
+  const std::shared_ptr<HTTPProvider> provider_;
+  std::mutex mutex_;
+  std::condition_variable_any wake_;
+  std::optional<Request> pending_;
+  std::jthread worker_;
+};
+
 HttpLiveSource::HttpLiveSource(std::shared_ptr<HTTPProvider> http_provider)
     : http_provider_(std::move(http_provider)) {}
 
-HttpLiveSource::~HttpLiveSource() = default;
+HttpLiveSource::~HttpLiveSource() {
+  if (segment_loader_.joinable()) {
+    segment_loader_.join();
+  }
+}
 
 status_t HttpLiveSource::SetDataSource(
     const char* url,
@@ -426,6 +799,8 @@ void HttpLiveSource::Stop() {
   std::scoped_lock lock(lock_);
   started_ = false;
   dequeue_ready_.store(false, std::memory_order_release);
+  selected_subtitle_.reset();
+  ResetSubtitleQueueLocked(0);
 }
 
 void HttpLiveSource::Pause() {
@@ -445,13 +820,17 @@ status_t HttpLiveSource::DequeueAccessUnit(
     std::shared_ptr<media::MediaFrame>& access_unit) {
   access_unit.reset();
 
-  if (!dequeue_ready_.load(std::memory_order_acquire)) {
+  if (track_type != MediaType::SUBTITLE &&
+      !dequeue_ready_.load(std::memory_order_acquire)) {
     return WOULD_BLOCK;
   }
 
   std::shared_ptr<PacketSource> packet_source;
   if (track_type == MediaType::AUDIO) {
     packet_source = std::atomic_load_explicit(&audio_packet_source_,
+                                              std::memory_order_acquire);
+  } else if (track_type == MediaType::SUBTITLE) {
+    packet_source = std::atomic_load_explicit(&subtitle_packet_source_,
                                               std::memory_order_acquire);
   } else if (track_type == MediaType::VIDEO) {
     packet_source = std::atomic_load_explicit(&video_packet_source_,
@@ -463,7 +842,8 @@ status_t HttpLiveSource::DequeueAccessUnit(
 
   status_t result = OK;
   if (!packet_source->HasBufferAvailable(&result)) {
-    return dequeue_eos_.load(std::memory_order_acquire)
+    return track_type != MediaType::SUBTITLE &&
+                   dequeue_eos_.load(std::memory_order_acquire)
                ? static_cast<status_t>(media::ERROR_END_OF_STREAM)
                : static_cast<status_t>(WOULD_BLOCK);
   }
@@ -487,28 +867,93 @@ status_t HttpLiveSource::GetDuration(int64_t* duration_us) {
 
 size_t HttpLiveSource::GetTrackCount() const {
   std::scoped_lock lock(lock_);
-  return tracks_.size();
+  return tracks_.size() + subtitle_tracks_.size();
 }
 
 std::shared_ptr<media::MediaMeta> HttpLiveSource::GetTrackInfo(
     size_t track_index) const {
   std::scoped_lock lock(lock_);
-  if (track_index >= tracks_.size()) {
-    return nullptr;
+  const auto av_track =
+      std::ranges::find(tracks_, track_index, &TrackState::index);
+  if (av_track != tracks_.end()) {
+    return av_track->format;
   }
-  return tracks_[track_index].format;
+  const auto subtitle =
+      std::ranges::find(subtitle_tracks_, track_index, &SubtitleTrack::index);
+  return subtitle == subtitle_tracks_.end() ? nullptr : subtitle->format;
 }
 
 std::shared_ptr<media::MediaMeta> HttpLiveSource::GetTrackInfo(
     MediaType track_type) const {
   std::scoped_lock lock(lock_);
+  if (track_type == MediaType::SUBTITLE) {
+    return selected_subtitle_ ? subtitle_tracks_[*selected_subtitle_].format
+                              : nullptr;
+  }
   const TrackState* track = FindTrackLocked(track_type);
   return track ? track->format : nullptr;
 }
 
-status_t HttpLiveSource::SelectTrack(size_t /* track_index */,
-                                     bool /* select */) {
-  return INVALID_OPERATION;
+status_t HttpLiveSource::SelectTrack(size_t track_index, bool select) {
+  return SelectTrackAt(track_index, select, 0);
+}
+
+status_t HttpLiveSource::SelectTrackAt(size_t track_index,
+                                       bool select,
+                                       int64_t position_us) {
+  std::scoped_lock lock(lock_);
+  const auto subtitle =
+      std::ranges::find(subtitle_tracks_, track_index, &SubtitleTrack::index);
+  if (subtitle == subtitle_tracks_.end()) {
+    return track_index < tracks_.size() + subtitle_tracks_.size()
+               ? INVALID_OPERATION
+               : BAD_VALUE;
+  }
+  const auto index = static_cast<size_t>(subtitle - subtitle_tracks_.begin());
+  if (select) {
+    selected_subtitle_ = index;
+    if (!subtitle_loader_) {
+      subtitle_loader_ = std::make_unique<SubtitleLoader>(http_provider_);
+    }
+  } else if (selected_subtitle_ == index) {
+    selected_subtitle_.reset();
+  } else {
+    return OK;
+  }
+  ResetSubtitleQueueLocked(position_us);
+  RequestSubtitlesLocked();
+  return OK;
+}
+
+void HttpLiveSource::ResetSubtitleQueueLocked(int64_t position_us) {
+  subtitle_position_us_ = std::max<int64_t>(0, position_us);
+  std::atomic_store_explicit(
+      &subtitle_packet_source_,
+      selected_subtitle_ ? std::make_shared<PacketSource>(
+                               subtitle_tracks_[*selected_subtitle_].format)
+                         : nullptr,
+      std::memory_order_release);
+  if (subtitle_loader_) {
+    subtitle_loader_->RequestLoad({});
+  }
+}
+
+void HttpLiveSource::RequestSubtitlesLocked() {
+  if (!selected_subtitle_ ||
+      primary_stream_.next_segment_start_time_us <= subtitle_position_us_) {
+    return;
+  }
+  subtitle_loader_->RequestLoad({
+      .packets = std::atomic_load_explicit(&subtitle_packet_source_,
+                                           std::memory_order_acquire),
+      .callback = notify(),
+      .uri = subtitle_tracks_[*selected_subtitle_].uri,
+      .headers = headers_,
+      .position_us = subtitle_position_us_,
+      .horizon_us = primary_stream_.next_segment_start_time_us,
+      .anchors = subtitle_anchors_,
+      .program_date_origin_us = program_date_origin_us_,
+  });
 }
 
 status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
@@ -534,6 +979,7 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
       track.timestamp_offset_us = 0;
     }
 
+    ResetSubtitleQueueLocked(seek_time_us);
     end_of_stream_ = false;
     dequeue_eos_.store(false, std::memory_order_release);
     bool found_segment = false;
@@ -545,6 +991,7 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
       stream->next_segment_sequence = stream->playlist.media_sequence;
       stream->next_segment_start_time_us = 0;
       stream->fragment_timestamp_offset_us.reset();
+      stream->subtitle_anchor_set = false;
 
       int64_t accumulated_us = 0;
       bool stream_found_segment = false;
@@ -669,6 +1116,20 @@ status_t HttpLiveSource::PrepareLocked() {
     return BAD_VALUE;
   }
 
+  if (prepared_) {
+    prepared_ = false;
+    end_of_stream_ = false;
+    dequeue_eos_.store(false, std::memory_order_release);
+    tracks_.clear();
+    PublishTrackPacketSourceLocked(MediaType::AUDIO, nullptr);
+    PublishTrackPacketSourceLocked(MediaType::VIDEO, nullptr);
+    selected_subtitle_.reset();
+    ResetSubtitleQueueLocked(0);
+  }
+  subtitle_tracks_.clear();
+  subtitle_anchors_.clear();
+  program_date_origin_us_.reset();
+
   status_t err = RefreshPlaylistLocked(true);
   if (err != OK) {
     return err;
@@ -723,6 +1184,33 @@ status_t HttpLiveSource::RefreshPlaylistLocked(bool initial) {
     err = RefreshStreamPlaylistLocked(primary_stream_, true);
     if (err != OK) {
       return err;
+    }
+
+    if (!variant->subtitle_group_id.empty()) {
+      const bool ttml = variant->codecs.find("stpp") != std::string::npos;
+      for (const auto& rendition : parsed.subtitle_renditions) {
+        if (rendition.group_id != variant->subtitle_group_id) {
+          continue;
+        }
+        auto format = media::MediaMeta::CreatePtr(
+            MediaType::SUBTITLE, media::MediaMeta::FormatType::kTrack);
+        format->SetMime(ttml ? "application/ttml+xml" : "text/vtt")
+            .SetCodec(ttml ? media::CodecId::AVE_CODEC_ID_TTML
+                           : media::CodecId::AVE_CODEC_ID_WEBVTT);
+        auto& description = format->track_info()->description;
+        description.title = rendition.name;
+        if (!rendition.language.empty()) {
+          description.language = rendition.language;
+        }
+        if (rendition.is_default) {
+          description.disposition |= media::kTrackDefault;
+        }
+        if (rendition.is_forced) {
+          description.disposition |= media::kTrackForced;
+        }
+        subtitle_tracks_.push_back(
+            {.uri = rendition.uri, .format = std::move(format)});
+      }
     }
 
     const auto* audio_rendition =
@@ -861,6 +1349,13 @@ status_t HttpLiveSource::LoadNextSegmentLocked(StreamState& stream) {
     stream.next_segment_start_time_us = next_segment_start_time_us;
     return err;
   }
+  if (&stream == &primary_stream_) {
+    if (stream.is_live() && segment.program_date_time_us) {
+      program_date_origin_us_ =
+          *segment.program_date_time_us - next_segment_start_time_us;
+    }
+    RequestSubtitlesLocked();
+  }
   return OK;
 }
 
@@ -885,7 +1380,15 @@ status_t HttpLiveSource::LoadSegmentLocked(
 
   auto data_source =
       std::make_shared<MemoryDataSource>(segment.uri, std::move(bytes));
-  return LoadTsSegmentLocked(data_source, segment_start_time_us);
+  err = LoadTsSegmentLocked(
+      data_source, segment_start_time_us,
+      &stream == &primary_stream_ && !subtitle_tracks_.empty() &&
+          (subtitle_anchors_.empty() || segment.discontinuity ||
+           !stream.subtitle_anchor_set));
+  if (err == OK) {
+    stream.subtitle_anchor_set = true;
+  }
+  return err;
 }
 
 status_t HttpLiveSource::LoadFragmentedSegmentLocked(
@@ -899,13 +1402,15 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
                        ? FetchUrlRangeLocked(init.uri, init.byterange_offset,
                                              init.byterange_length, bytes)
                        : FetchUrlLocked(init.uri, bytes);
-    if (err != OK)
+    if (err != OK) {
       return err;
+    }
     MemoryDataSource initialization(init.uri, std::move(bytes));
     isobmff::Movie movie;
     err = isobmff::ParseInitializationSegment(&initialization, movie);
-    if (err != OK)
+    if (err != OK) {
       return err;
+    }
     stream.init_movie = std::move(movie);
     stream.init_segment = init;
     stream.fragment_timestamp_offset_us.reset();
@@ -917,14 +1422,16 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
           ? FetchUrlRangeLocked(segment.uri, segment.byterange_offset,
                                 segment.byterange_length, bytes)
           : FetchUrlLocked(segment.uri, bytes);
-  if (err != OK)
+  if (err != OK) {
     return err;
+  }
 
   MemoryDataSource media_segment(segment.uri, std::move(bytes));
   auto fragments = stream.init_movie.fragment_defaults;
   err = isobmff::IndexMediaSegment(&media_segment, fragments);
-  if (err != OK)
+  if (err != OK) {
     return err;
+  }
 
   struct SegmentTrack {
     std::shared_ptr<media::MediaMeta> format;
@@ -934,12 +1441,14 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
   int64_t first_dts_us = std::numeric_limits<int64_t>::max();
   for (const auto& description : stream.init_movie.tracks) {
     const auto fragment = fragments.find(description.id);
-    if (fragment == fragments.end() || fragment->second.samples.empty())
+    if (fragment == fragments.end() || fragment->second.samples.empty()) {
       continue;
+    }
     SegmentTrack track{.format = description.meta};
     const MediaType type = track.format->stream_type();
-    if (type != MediaType::VIDEO && type != MediaType::AUDIO)
+    if (type != MediaType::VIDEO && type != MediaType::AUDIO) {
       continue;
+    }
     if (audio_stream_.active() &&
         ((&stream == &audio_stream_) != (type == MediaType::AUDIO))) {
       continue;
@@ -953,27 +1462,37 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
       std::shared_ptr<media::MediaFrame> frame;
       err = isobmff::ReadIndexedSample(&media_segment, sample, *track.format,
                                        frame);
-      if (err != OK)
+      if (err != OK) {
         return err;
+      }
       first_dts_us = std::min(first_dts_us, sample.dts_us);
       track.frames.push_back(std::move(frame));
     }
     segment_tracks.push_back(std::move(track));
   }
-  if (segment_tracks.empty())
+  if (segment_tracks.empty()) {
     return media::ERROR_MALFORMED;
+  }
 
   // Keep a common timestamp offset for the rendition until its timeline
   // changes, preserving the original A/V offset and decode order.
   if (segment.discontinuity || !stream.fragment_timestamp_offset_us) {
     stream.fragment_timestamp_offset_us = segment_start_time_us - first_dts_us;
+    if (&stream == &primary_stream_ && !subtitle_tracks_.empty()) {
+      subtitle_anchors_[segment_start_time_us] = {
+          .transport_us = first_dts_us,
+          .media_us = segment_start_time_us,
+          .is_mpeg_ts = false,
+      };
+    }
   }
   const int64_t offset = *stream.fragment_timestamp_offset_us;
   for (auto& track : segment_tracks) {
     const MediaType type = track.format->stream_type();
     err = EnsureTrackStateLocked(type, track.format);
-    if (err != OK)
+    if (err != OK) {
       return err;
+    }
     auto& packets = FindTrackLocked(type)->packet_source;
     for (auto& frame : track.frames) {
       auto* meta = frame->meta();
@@ -987,11 +1506,22 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
 
 status_t HttpLiveSource::LoadTsSegmentLocked(
     const std::shared_ptr<DataSource>& data_source,
-    int64_t segment_start_time_us) {
+    int64_t segment_start_time_us,
+    bool update_subtitle_anchor) {
   TsSegmentExtractor extractor(data_source);
   status_t err = extractor.Parse();
   if (err != OK) {
     return err;
+  }
+
+  if (update_subtitle_anchor) {
+    if (const auto pts = extractor.FirstPtsUs()) {
+      subtitle_anchors_[segment_start_time_us] = {
+          .transport_us = *pts,
+          .media_us = segment_start_time_us,
+          .is_mpeg_ts = true,
+      };
+    }
   }
 
   for (MediaType media_type : {MediaType::AUDIO, MediaType::VIDEO}) {
@@ -1028,61 +1558,8 @@ status_t HttpLiveSource::FetchUrlRangeLocked(const std::string& url,
                                              off64_t offset,
                                              int64_t length,
                                              std::vector<uint8_t>& data) {
-  if (!http_provider_) {
-    return NO_INIT;
-  }
-  auto connection = http_provider_->CreateConnection();
-  if (!connection || !connection->Connect(url.c_str(), headers_)) {
-    return UNKNOWN_ERROR;
-  }
-
-  if (length > 0) {
-    data.reserve(static_cast<size_t>(length));
-  } else {
-    const off64_t size = connection->GetSize();
-    if (size > offset) {
-      data.reserve(static_cast<size_t>(size - offset));
-    }
-  }
-
-  data.clear();
-  std::array<uint8_t, 32 * 1024> chunk{};
-  off64_t read_offset = offset;
-  int64_t remaining = length;
-  for (;;) {
-    size_t request_size = chunk.size();
-    if (remaining == 0) {
-      break;
-    }
-    if (remaining > 0) {
-      request_size =
-          std::min<size_t>(request_size, static_cast<size_t>(remaining));
-    }
-
-    ssize_t bytes_read =
-        connection->ReadAt(read_offset, chunk.data(), request_size);
-    if (bytes_read < 0) {
-      connection->Disconnect();
-      return UNKNOWN_ERROR;
-    }
-    if (bytes_read == 0) {
-      break;
-    }
-    data.insert(data.end(), chunk.begin(), chunk.begin() + bytes_read);
-    read_offset += bytes_read;
-    if (remaining > 0) {
-      remaining -= bytes_read;
-    }
-  }
-  connection->Disconnect();
-
-  if (length > 0 && std::cmp_less(data.size(), length)) {
-    AVE_LOG(LS_ERROR) << "HttpLiveSource short read: url=" << url
-                      << " offset=" << offset << " length=" << length
-                      << " actual=" << data.size();
-    return UNKNOWN_ERROR;
-  }
-  return OK;
+  return FetchBytes(http_provider_, headers_, url, offset, length, data,
+                    std::numeric_limits<size_t>::max());
 }
 
 status_t HttpLiveSource::FetchTextLocked(const std::string& url,
@@ -1197,7 +1674,7 @@ status_t HttpLiveSource::EnsureTrackStateLocked(
   TrackState* track = FindTrackLocked(media_type);
   if (!track) {
     TrackState state;
-    state.index = tracks_.size();
+    state.index = tracks_.size() + (prepared_ ? subtitle_tracks_.size() : 0);
     state.media_type = media_type;
     state.format = CloneMeta(format);
     if (state.format) {
@@ -1289,6 +1766,9 @@ status_t HttpLiveSource::FinishPrepareLocked() {
   if (tracks_.empty()) {
     return UNKNOWN_ERROR;
   }
+  for (size_t i = 0; i < subtitle_tracks_.size(); ++i) {
+    subtitle_tracks_[i].index = tracks_.size() + i;
+  }
   prepared_ = true;
   return OK;
 }
@@ -1299,6 +1779,11 @@ void HttpLiveSource::ResetLocked() {
   playlist_ = http_live::Playlist();
   source_format_.reset();
   tracks_.clear();
+  selected_subtitle_.reset();
+  subtitle_tracks_.clear();
+  subtitle_anchors_.clear();
+  program_date_origin_us_.reset();
+  ResetSubtitleQueueLocked(0);
   primary_stream_ = StreamState();
   audio_stream_ = StreamState();
   duration_us_ = -1;

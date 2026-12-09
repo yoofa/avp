@@ -232,10 +232,11 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
   if (!track.Ready()) {
     track.timeline = std::make_shared<media::SubtitleTimeline>();
   }
-  const auto format = play.source->GetTrackInfo(MediaType::SUBTITLE);
-  const bool boxed_webvtt =
-      format && format->track_info() &&
-      format->track_info()->description.codec_tag == "wvtt";
+  const auto boxed_webvtt = [&] {
+    const auto format = play.source->GetTrackInfo(MediaType::SUBTITLE);
+    return format && format->track_info() &&
+           format->track_info()->description.codec_tag == "wvtt";
+  };
   std::shared_ptr<media::MediaFrame> frame;
   bool changed = false;
   while (play.source->DequeueAccessUnit(MediaType::SUBTITLE, frame) == OK &&
@@ -256,17 +257,23 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
                frame->data()) {
       const std::string_view payload(
           reinterpret_cast<const char*>(frame->data()), frame->size());
+      const auto document_offset =
+          frame->meta()->sample_info()->other().subtitle_time_offset_us;
       switch (frame->meta()->codec()) {
         case media::CodecId::AVE_CODEC_ID_TTML:
           changed |=
-              media::AddTtml(*track.timeline, payload, start, start + duration);
+              media::AddTtml(*track.timeline, payload, start, start + duration,
+                             document_offset.value_or(0));
           break;
         case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
           changed |= track.timeline->Add(start, start + duration,
                                          media::Tx3gText(payload));
           break;
         case media::CodecId::AVE_CODEC_ID_WEBVTT:
-          if (boxed_webvtt) {
+          if (document_offset) {
+            changed |=
+                media::AddWebVtt(*track.timeline, payload, *document_offset);
+          } else if (boxed_webvtt()) {
             for (const auto& cue : media::Mp4WebVttCues(payload)) {
               changed |= track.timeline->Add(
                   start, start + duration, media::WebVttPlainText(cue.payload),
