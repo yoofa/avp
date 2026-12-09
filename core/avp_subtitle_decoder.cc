@@ -73,6 +73,14 @@ void LoadSubtitle(const std::shared_ptr<Message>& result,
     result->setInt32("codec",
                      static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT));
     result->setObject("timeline", media::ParseWebVtt(text));
+  } else if (const auto first = text.find_first_not_of(" \t\r\n");
+             first != text.npos && text[first] == '<') {
+    auto timeline = std::make_shared<media::SubtitleTimeline>();
+    if (media::AddTtml(*timeline, text)) {
+      result->setInt32("codec",
+                       static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_TTML));
+      result->setObject("timeline", std::move(timeline));
+    }
   } else {
     result->setObject("timeline", media::ParseSubRip(bytes));
   }
@@ -164,6 +172,10 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
       const std::string_view payload(
           reinterpret_cast<const char*>(frame->data()), frame->size());
       switch (frame->meta()->codec()) {
+        case media::CodecId::AVE_CODEC_ID_TTML:
+          changed |=
+              media::AddTtml(*track.timeline, payload, start, start + duration);
+          break;
         case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
           changed |= track.timeline->Add(start, start + duration,
                                          media::Tx3gText(payload));
@@ -369,8 +381,12 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
       }
       msg->findObject("timeline", it->second.timeline);
       int32_t codec = 0;
-      if (msg->findInt32("codec", &codec) &&
-          codec == static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT)) {
+      msg->findInt32("codec", &codec);
+      if (codec == static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_TTML)) {
+        it->second.meta->SetMime("application/ttml+xml")
+            .SetCodec(media::CodecId::AVE_CODEC_ID_TTML);
+      } else if (codec ==
+                 static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT)) {
         it->second.meta->SetMime("text/vtt")
             .SetCodec(media::CodecId::AVE_CODEC_ID_WEBVTT);
       }

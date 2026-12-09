@@ -1670,6 +1670,7 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
              (embedded->codec() == media::CodecId::AVE_CODEC_ID_SUBRIP ||
               embedded->codec() == media::CodecId::AVE_CODEC_ID_WEBVTT ||
               embedded->codec() == media::CodecId::AVE_CODEC_ID_MOV_TEXT ||
+              embedded->codec() == media::CodecId::AVE_CODEC_ID_TTML ||
               embedded->codec() ==
                   media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE));
         if (subtitle_selection) {

@@ -83,6 +83,7 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | External SRT | UTF-8, optional BOM, CRLF/LF, multiline and overlapping cues. Full timing index supports forward and backward seeks. |
 | Embedded SubRip | Matroska UTF-8 blocks and timestamped SubRip packets from the FFmpeg demuxer. Selecting an embedded track drains packets already queued by the demuxer. Unselected tracks retain up to 256 recent packets each. Previously delivered cues remain in the player timeline. Matroska can also recover unseen spanning blocks when CueDuration and CueRelativePosition are present. Other inputs can miss an unseen cue which began before the seek point. |
 | Matroska ASS/SSA and VobSub | The Matroska demuxer publishes track metadata and raw subtitle packets. |
+| External TTML/IMSC1 and MP4 `stpp` | UTF-8 timed paragraphs, line breaks, overlapping cues, and percentage-based regions with vertical placement. MP4 cues are clipped to each sample's presentation interval. Supports clock times and h/m/s/ms offsets. Dynamic span timing, style rendering, and frame or tick offsets remain pending. |
 | MP4 `tx3g` and `wvtt` | Plain UTF-8 cue text using sample timestamps and durations. Boxed WebVTT can carry multiple cues in a sample. The indexed subtitle track can seek independently from audio and video. Styling and placement remain pending. |
 | External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. Layout settings, regions, inline style, and timed spans remain pending. |
 | Blu-ray PGS (.sup and Matroska) | Native C++ decoding with or without FFmpeg. Assembles display sets from packets and supports palette alpha, multiple rectangles, source-object cropping and clear events. Matroska seek recovery uses cue positions and replays up to 64 preceding packets per track. Files without suitable cues may recover only at the next self-contained display set. |
@@ -109,7 +110,7 @@ and ordered bitmap cues can also carry future libass output.
 
 1. Extend Matroska PGS recovery for files without subtitle cue positions and
    verify seek across split display sets in real-world files.
-2. Add styled SRT, WebVTT and MP4 `tx3g`, plus TTML/IMSC1 parsing.
+2. Add styled SRT, WebVTT and MP4 `tx3g`, and extend TTML/IMSC1 with styling and frame/tick timing.
    Reuse text and layout handling across external files, MKV/WebM, and
    MP4 `wvtt`/`stpp`. Add ASS/SSA rendering, including Matroska font
    attachments and animation, through a separate libass integration.
@@ -156,5 +157,8 @@ including seek and a clear interval. Basic embedded and external WebVTT
 passed the same tablet playback checks. The MP4 `mov_text_multi.mp4` and
 `webvtt.mp4` fixtures passed subtitle overlay, seek recovery, and clearing
 checks. The tx3g fixture also passed English/Chinese switching while paused.
+The original `ttml.mp4`, `basic_ttml1.ttml` and `imsc1_text.ttml` passed on
+the same tablet, including seek recovery for stpp and two simultaneous
+regions in the IMSC1 sample.
 Secure surfaces, tunneled video and vendor HDR hardware planes require separate
 device validation.
