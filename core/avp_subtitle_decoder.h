@@ -76,7 +76,9 @@ class AVPSubtitleDecoder {
       const std::function<void(int32_t,
                                const std::shared_ptr<media::MediaMeta>&)>&
           visit) const;
-  status_t SelectTrack(int32_t id, bool select);
+  static bool SupportsEmbedded(media::CodecId codec);
+  void SelectDefaultTrack();
+  status_t SelectTrack(int32_t id, bool select, bool notify = true);
 
  private:
   void UpdateSubtitles(bool force = false);

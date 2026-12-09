@@ -1432,6 +1432,7 @@ void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
       status_t err = OK;
       msg->findInt32(kError, &err);
       if (err == OK) {
+        subtitles_->SelectDefaultTrack();
         RefreshQueryMetadata();
       }
       Dispatch(err == OK ? lifecycle::Event::kPrepared
@@ -1667,12 +1668,7 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
         subtitle_selection =
             track_index >= AVPSubtitleDecoder::kExternalTrackBase ||
             (embedded &&
-             (embedded->codec() == media::CodecId::AVE_CODEC_ID_SUBRIP ||
-              embedded->codec() == media::CodecId::AVE_CODEC_ID_WEBVTT ||
-              embedded->codec() == media::CodecId::AVE_CODEC_ID_MOV_TEXT ||
-              embedded->codec() == media::CodecId::AVE_CODEC_ID_TTML ||
-              embedded->codec() ==
-                  media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE));
+             AVPSubtitleDecoder::SupportsEmbedded(embedded->codec()));
         if (subtitle_selection) {
           result =
               subtitles_->SelectTrack(static_cast<int32_t>(index), select != 0);

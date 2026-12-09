@@ -168,21 +168,23 @@ public final class PlaybackTest extends Instrumentation {
                 player.setDataSource(fixture.getPath());
                 player.prepare();
                 await("prepared", player, prepared::get);
+                if (!player.getTrackInfo(1).isSelected())
+                    throw new AssertionError("Embedded subtitle was not selected on prepare");
                 player.start();
                 await(
-                        "black video with advancing clock",
+                        "default subtitle rendered with advancing clock",
                         player,
-                        () -> player.getCurrentPosition() > 250 && whitePixels.get() == 0);
+                        () -> player.getCurrentPosition() > 250 && whitePixels.get() > 30);
                 player.pause();
                 await("pause", player, () -> !player.isPlaying());
+                if (!player.trySelectTrack(1, false)) throw new AssertionError("Deselect subtitle");
+                await("cleared glyphs", player, () -> whitePixels.get() == 0);
                 if (!player.trySelectTrack(1, true))
                     throw new AssertionError("Select embedded subtitle");
                 await(
                         "visible glyphs over paused SurfaceView",
                         player,
                         () -> whitePixels.get() > 30);
-                if (!player.trySelectTrack(1, false)) throw new AssertionError("Deselect subtitle");
-                await("cleared glyphs", player, () -> whitePixels.get() == 0);
             } finally {
                 runOnMainSync(
                         () -> {

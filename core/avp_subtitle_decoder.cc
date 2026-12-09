@@ -537,7 +537,32 @@ void AVPSubtitleDecoder::ForEachExternalTrack(
     }
   }
 }
-status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select) {
+bool AVPSubtitleDecoder::SupportsEmbedded(media::CodecId codec) {
+  switch (codec) {
+    case media::CodecId::AVE_CODEC_ID_SUBRIP:
+    case media::CodecId::AVE_CODEC_ID_WEBVTT:
+    case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
+    case media::CodecId::AVE_CODEC_ID_TTML:
+    case media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void AVPSubtitleDecoder::SelectDefaultTrack() {
+  const auto source = playback_().source;
+  for (size_t i = 0, count = source->GetTrackCount(); i < count; ++i) {
+    const auto track = source->GetTrackInfo(i);
+    if (track && track->stream_type() == media::MediaType::SUBTITLE &&
+        SupportsEmbedded(track->codec()) &&
+        SelectTrack(static_cast<int32_t>(i), true, false) == OK) {
+      return;
+    }
+  }
+}
+
+status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select, bool notify) {
   const bool embedded = id < kExternalTrackBase;
   const auto play = playback_();
   if (!embedded) {
@@ -568,9 +593,11 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select) {
   if (select && embedded) {
     ReadEmbeddedSubtitles();
   }
-  refresh_();
-  if (pending_subtitle_ < 0 && play.listener) {
-    play.listener->OnSubtitleTracksChanged();
+  if (notify) {
+    refresh_();
+    if (pending_subtitle_ < 0 && play.listener) {
+      play.listener->OnSubtitleTracksChanged();
+    }
   }
   return OK;
 }

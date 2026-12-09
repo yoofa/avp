@@ -158,7 +158,9 @@ void RealPlayerIntegrationTest::ExerciseEmbeddedTracks(const char* path) {
   player->Prepare();
   ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
   ASSERT_EQ(player->GetTrackCount(), 3U);
-  ASSERT_EQ(player->SelectTrack(1, true), OK);
+  bool default_selected = false;
+  ASSERT_TRUE(player->GetTrackInfo(1, &default_selected));
+  EXPECT_TRUE(default_selected);
   player->Start();
   ASSERT_TRUE(Wait([&] { return output->visible.load(); }));
   player->Pause();
@@ -171,6 +173,11 @@ void RealPlayerIntegrationTest::ExerciseEmbeddedTracks(const char* path) {
   player->SeekTo(6000);
   ASSERT_TRUE(Wait([&] { return events->seek == 1 && output->visible == 2; }));
   ASSERT_EQ(player->SelectTrack(1, false), OK);
+  EXPECT_FALSE(output->visible);
+  player->SeekTo(1000);
+  ASSERT_TRUE(Wait([&] { return events->seek == 2; }));
+  ASSERT_TRUE(player->GetTrackInfo(1, &default_selected));
+  EXPECT_FALSE(default_selected);
   EXPECT_FALSE(output->visible);
 }
 
