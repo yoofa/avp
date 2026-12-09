@@ -47,6 +47,9 @@ def run_host(args, fixtures):
     seek_mkv = fixtures / "seek.mkv"
     subtitles = fixtures / "captions.srt"
     subtitles.write_text("1\n00:00:00,000 --> 00:00:01,000\nEmbedded caption\n\n2\n00:00:03,000 --> 00:00:07,500\nLater caption\n", encoding="utf-8")
+    (fixtures / "captions-utf16.srt").write_text(
+        subtitles.read_text(encoding="utf-8"), encoding="utf-16"
+    )
     (fixtures / "captions.ttml").write_text(
         '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter"'
         ' ttp:frameRate="25" ttp:tickRate="1000"><body><div>'
@@ -92,9 +95,9 @@ def run_host(args, fixtures):
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for extension in ("srt", "ttml"):
+            for subtitle in ("captions.srt", "captions-utf16.srt", "captions.ttml"):
                 env["AVP_TEST_SUBTITLE_URL"] = (
-                    f"http://127.0.0.1:{server.server_port}/captions.{extension}"
+                    f"http://127.0.0.1:{server.server_port}/{subtitle}"
                 )
                 run(binary, "--gtest_filter=*ExternalHttpSubtitle*", env=env, timeout=30)
             for playlist in ("fmp4", "ts"):
