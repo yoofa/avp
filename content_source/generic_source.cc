@@ -338,6 +338,8 @@ status_t GenericSource::OnSelectTrack(size_t track_index,
       if (meta->codec() != media::CodecId::AVE_CODEC_ID_SUBRIP &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_MOV_TEXT &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_TTML &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_ASS &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_SSA &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_WEBVTT &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE) {
         return INVALID_OPERATION;

@@ -69,7 +69,16 @@ void LoadSubtitle(const std::shared_ptr<Message>& result,
   if (text.starts_with("\xef\xbb\xbf")) {
     text.remove_prefix(3);
   }
-  if (text.starts_with("WEBVTT")) {
+  if (text.starts_with("[Script Info]") ||
+      (text.find("[Events]") != text.npos &&
+       (text.find("[V4 Styles]") != text.npos ||
+        text.find("[V4+ Styles]") != text.npos))) {
+    const auto codec = text.find("[V4 Styles]") != text.npos
+                           ? media::CodecId::AVE_CODEC_ID_SSA
+                           : media::CodecId::AVE_CODEC_ID_ASS;
+    result->setInt32("codec", static_cast<int32_t>(codec));
+    result->setObject("ass", media::AssSubtitle::Open(std::move(bytes)));
+  } else if (text.starts_with("WEBVTT")) {
     result->setInt32("codec",
                      static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT));
     result->setObject("timeline", media::ParseWebVtt(text));
@@ -166,6 +175,10 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
     auto duration = frame->meta()->duration().us_or(0);
     if (track.pgs && frame->data()) {
       changed |= track.pgs->AddPacket(start, {frame->data(), frame->size()});
+    } else if (track.ass && frame->data()) {
+      changed |= track.ass->AddPacket(
+          {reinterpret_cast<const char*>(frame->data()), frame->size()}, start,
+          duration);
     } else if (track.timeline && start >= 0 && duration > 0 &&
                start <= INT64_MAX - duration && frame->size() &&
                frame->data()) {
@@ -307,6 +320,18 @@ void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
       !play.clearing) {
     snapshot = track->second.timeline->At(time);
   }
+  if (track != subtitle_tracks_.end() && track->second.ass && !play.seeking &&
+      play.state != State::kPlaybackCompleted && !play.clearing) {
+    const double width =
+        static_cast<double>(subtitle_viewport_.right) - subtitle_viewport_.left;
+    const double height =
+        static_cast<double>(subtitle_viewport_.bottom) - subtitle_viewport_.top;
+    const double scale = std::min(
+        {1.0, 1920.0 / std::max(width, 1.0), 1080.0 / std::max(height, 1.0)});
+    snapshot = track->second.ass->At(
+        time, width >= 1 ? std::max(1, static_cast<int>(width * scale)) : 640,
+        height >= 1 ? std::max(1, static_cast<int>(height * scale)) : 360);
+  }
   if (track != subtitle_tracks_.end() && track->second.pgs && !play.seeking &&
       play.state != State::kPlaybackCompleted && !play.clearing) {
     int64_t display = track->second.pgs->DisplayAt(time);
@@ -390,6 +415,10 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
                  static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT)) {
         it->second.meta->SetMime("text/vtt")
             .SetCodec(media::CodecId::AVE_CODEC_ID_WEBVTT);
+      }
+      if (msg->findObject("ass", it->second.ass) && it->second.ass) {
+        it->second.meta->SetMime("text/x-ass")
+            .SetCodec(static_cast<media::CodecId>(codec));
       }
       if (msg->findObject("pgs", it->second.pgs) && it->second.pgs) {
         it->second.meta->SetMime("application/pgs")
@@ -544,6 +573,8 @@ bool AVPSubtitleDecoder::SupportsEmbedded(media::CodecId codec) {
     case media::CodecId::AVE_CODEC_ID_WEBVTT:
     case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
     case media::CodecId::AVE_CODEC_ID_TTML:
+    case media::CodecId::AVE_CODEC_ID_ASS:
+    case media::CodecId::AVE_CODEC_ID_SSA:
     case media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE:
       return true;
     default:
@@ -576,13 +607,34 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select, bool notify) {
     return OK;
   }
   if (embedded && select) {
+    const auto meta = play.source->GetTrackInfo(static_cast<size_t>(id));
+    std::shared_ptr<media::AssSubtitle> ass;
+    if (meta &&
+        (meta->codec() == media::CodecId::AVE_CODEC_ID_ASS ||
+         meta->codec() == media::CodecId::AVE_CODEC_ID_SSA) &&
+        !subtitle_tracks_[id].ass) {
+      const auto data = meta->private_data();
+      if (!data) {
+        return media::ERROR_MALFORMED;
+      }
+      const auto& fonts = meta->track_info()->subtitle_fonts;
+      ass = media::AssSubtitle::OpenEmbedded(
+          {data->data(), data->size()},
+          fonts ? std::span<const media::SubtitleFont>(*fonts)
+                : std::span<const media::SubtitleFont>());
+      if (!ass) {
+        return media::ERROR_MALFORMED;
+      }
+    }
     ReadEmbeddedSubtitles();
     auto result = play.source->SelectTrackAt(id, true, play.position_us);
     if (result != OK) {
       return result;
     }
-    const auto meta = play.source->GetTrackInfo(static_cast<size_t>(id));
     auto& track = subtitle_tracks_[id];
+    if (ass) {
+      track.ass = std::move(ass);
+    }
     if (meta &&
         meta->codec() == media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE &&
         !track.pgs) {

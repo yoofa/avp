@@ -8,6 +8,7 @@
 #include "base/task_util/task_runner.h"
 #include "base/task_util/task_runner_factory.h"
 #include "media/foundation/message.h"
+#include "media/subtitle/ass_subtitle.h"
 #include "media/subtitle/pgs.h"
 
 namespace ave::player {
@@ -92,9 +93,10 @@ class AVPSubtitleDecoder {
     std::shared_ptr<media::MediaMeta> meta;
     std::shared_ptr<media::SubtitleTimeline> timeline;
     std::shared_ptr<media::PgsSource> pgs;
+    std::shared_ptr<media::AssSubtitle> ass;
     std::shared_ptr<std::atomic<bool>> cancelled;
     int64_t file_size = 0;
-    bool Ready() const { return timeline || pgs; }
+    bool Ready() const { return timeline || pgs || ass; }
   };
   std::atomic<int32_t> next_subtitle_id_{kExternalTrackBase};
   std::map<int32_t, SubtitleTrack> subtitle_tracks_;
