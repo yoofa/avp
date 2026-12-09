@@ -83,6 +83,23 @@ def run_host(args, fixtures):
                AVP_TEST_SEEK_VIDEO=str(seek_mp4), AVP_TEST_TRACK_METADATA=str(multi))
     print("\n=== MP4 playback ===", flush=True)
     run(binary, env=env, timeout=120)
+    for audio in (False, True):
+        policy_file = fixtures / ("subtitle-policy-audio.mkv" if audio else "subtitle-policy.mkv")
+        audio_input = ("-f", "lavfi", "-i", "sine=frequency=440:duration=2") if audio else ()
+        audio_map = ("-map", "2:a", "-c:a", "aac", "-metadata:s:a:0", "language=eng") if audio else ()
+        ffmpeg("-i", single, "-i", subtitles, *audio_input, "-map", "0:v", *audio_map,
+               "-map", "1:s", "-map", "1:s", "-map", "1:s", "-c:v", "copy", "-c:s", "copy",
+               "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=preferred",
+               "-metadata:s:s:1", "language=zho", "-metadata:s:s:1", "title=default",
+               "-metadata:s:s:2", "language=eng", "-metadata:s:s:2", "title=forced",
+               "-disposition:s:0", "0", "-disposition:s:1", "default",
+               "-disposition:s:2", "forced", policy_file)
+        for policy in (("forced",) if audio else ("default", "preferred")):
+            case = env.copy()
+            case["AVP_TEST_SUBTITLE_POLICY_VIDEO"] = str(policy_file)
+            case["AVP_TEST_SUBTITLE_POLICY_MODE"] = policy
+            run(binary, "--gtest_filter=*SelectsPreferredDefaultOrForcedSubtitle*",
+                env=case, timeout=30)
     print("\n=== Matroska seek ===", flush=True)
     env["AVP_TEST_SEEK_VIDEO"] = str(seek_mkv)
     run(binary, "--gtest_filter=*SeekLands*:*RapidSeeks*", env=env, timeout=120)
@@ -143,13 +160,25 @@ def run_android(args, fixtures):
         run(*adb, "install", "-r", args.out / "apks" / f"{apk}.apk", timeout=120)
 
     fixture = fixtures / "avp-seek.mp4"
-    if args.mode == "overlay":
+    if args.mode.startswith("overlay"):
         srt = fixtures / "overlay.srt"
         srt.write_text("1\n00:00:00,000 --> 00:00:28,000\nVisible subtitle\n", encoding="utf-8")
+        subtitle = srt
+        if args.mode == "overlay-bitmap":
+            subtitle = fixtures / "overlay.ass"
+            subtitle.write_text(
+                "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
+                "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                "Dialogue: 0,0:00:00.00,0:00:28.00,Default,,0,0,0,,"
+                r"{\pos(280,300)\an7\p1\bord0\shad0}m 0 0 l 80 0 80 24 0 24" "\n",
+                encoding="utf-8",
+            )
         fixture = fixtures / "overlay.mkv"
         ffmpeg("-f", "lavfi", "-i", "color=c=black:size=320x180:rate=25", "-i", srt,
-               "-t", "30", "-c:v", "libx264", "-threads:v", "1", "-c:s", "srt",
-               "-metadata:s:s:0", "title=English caption", fixture)
+               "-i", subtitle, "-map", "0:v", "-map", "1:s", "-map", "2:s", "-t", "30",
+               "-c:v", "libx264", "-threads:v", "1", "-c:s", "copy",
+               "-metadata:s:s:0", "language=zho", "-metadata:s:s:1", "language=eng",
+               "-disposition:s:0", "default", "-disposition:s:1", "0", fixture)
     else:
         make_video(fixture, 12, audio=True)
     cache_name = f"avp-{fixtures.name}{fixture.suffix}"
@@ -184,8 +213,8 @@ def run_android(args, fixtures):
                 or "INSTRUMENTATION_CODE: -1" not in result.stdout):
             raise RuntimeError("Android playback test failed or the player process exited")
 
-        if args.mode == "overlay":
-            print("PASS: subtitle glyphs visible over SurfaceView", flush=True)
+        if args.mode.startswith("overlay"):
+            print("PASS: selected subtitle visible over SurfaceView", flush=True)
             return
 
         tracks = re.findall(
@@ -211,7 +240,7 @@ def main():
     android = commands.add_parser("android", help="run Android device seek stress")
     android.add_argument("--out", type=Path, default=WORKSPACE / "out/Debug_arm64")
     android.add_argument("--serial", help="adb device serial (or set ANDROID_SERIAL)")
-    android.add_argument("--mode", choices=("pcm", "offload", "overlay"), default="pcm")
+    android.add_argument("--mode", choices=("pcm", "offload", "overlay", "overlay-bitmap"), default="pcm")
     android.add_argument("--seeks", type=int, default=160)
     args = parser.parse_args()
     args.out = args.out.resolve()

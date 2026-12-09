@@ -183,7 +183,8 @@ public class AvpPlayer {
                                 builder.audioPassthroughPolicy,
                                 builder.audioOnly,
                                 builder.tunnelPlaybackConfig,
-                                audioSessionId);
+                                audioSessionId,
+                                builder.preferredSubtitleLanguages);
         if (nativePlayer == 0) {
             throw new RuntimeException("Failed to create native player");
         }
@@ -580,6 +581,7 @@ public class AvpPlayer {
         private int audioSessionId;
         private final @Nullable Context context;
         private boolean audioOnly;
+        private String[] preferredSubtitleLanguages = {};
 
         public Builder() {
             context = null;
@@ -629,6 +631,12 @@ public class AvpPlayer {
 
         public Builder setAudioOnly(boolean audioOnly) {
             this.audioOnly = audioOnly;
+            return this;
+        }
+
+        /** Sets preferred subtitle tags, ordered from most to least preferred. */
+        public Builder setPreferredSubtitleLanguages(String... tags) {
+            preferredSubtitleLanguages = tags.clone();
             return this;
         }
 
@@ -773,7 +781,8 @@ public class AvpPlayer {
                 @JniType("ave::player::AudioPassthroughPolicy") int audioPassthroughPolicy,
                 boolean audioOnly,
                 @JniType("ave::player::TunnelPlaybackConfig") int tunnelPlaybackConfig,
-                int audioSessionId);
+                int audioSessionId,
+                @JniType("std::vector<std::string>") String[] preferredSubtitleLanguages);
 
         void setDataSource(long nativeAvpPlayerJni, @JniType("std::string") String path);
 

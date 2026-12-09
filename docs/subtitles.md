@@ -1,9 +1,19 @@
 # AVP subtitles
 
-During prepare, the player selects the first supported embedded subtitle track.
-You can switch tracks or turn subtitles off during playback. The Demo's
-**Add subtitle** action opens Android's system file picker and selects the
-imported track after it loads.
+During prepare, the player picks a supported embedded subtitle using the
+following order:
+
+1. Preferred subtitle languages in the order supplied to the builder.
+   Within a language preference, an exact tag wins over a primary-language
+   match. At the same match level, full subtitles precede forced tracks and
+   the container's default flag breaks ties between otherwise equal tracks.
+2. A forced track matching the selected audio track's language.
+3. A track marked default, then the first supported track.
+
+The Android Demo supplies the system locale order, including ISO 639-3
+alternatives for container language tags. Manual selection and **Off** apply
+through playback and seek. **Add subtitle** opens the Android system picker
+and selects a ready imported track.
 
 ## Implemented so far
 
@@ -148,12 +158,15 @@ python3 avp/test/run_player_integration.py host --out out/Default_Release \
   --subtitle-fixtures ../media-test-asserts/subtitle_tests
 autoninja -C out/Android_Release_arm64
 python3 avp/test/run_player_integration.py android --out out/Debug_arm64 --mode overlay
+python3 avp/test/run_player_integration.py android --out out/Debug_arm64 --mode overlay-bitmap
 ```
 
 The host integration suite tests UTF-8 SRT, UTF-16 SRT and TTML from a local HTTP server. It adds and selects each track while paused, seeks forward and backward, then verifies that removing the track clears the caption.
 
-The Android test plays a black video on a SurfaceView, selects embedded text
-while paused, and reads the composed display pixels before and after deselection.
+The Android overlay tests check automatic language selection and read composed
+SurfaceView pixels before and after deselection and reselection while paused.
+`overlay` uses text and `overlay-bitmap` uses an ASS drawing. Both use a
+private virtual display.
 On an Android 12 tablet, the sample suite also verified embedded English and
 Chinese SubRip switching while paused and following seeks, external English
 and UTF-8 BOM Chinese SRT, overlapping cues, and external PGS rendering,

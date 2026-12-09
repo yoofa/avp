@@ -3,6 +3,7 @@
 #include <strings.h>
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 #include "base/data_source/file_source.h"
 #include "base/data_source/http_source.h"
@@ -13,6 +14,22 @@ using media::MediaMeta;
 using media::Message;
 using State = PlayerState;
 namespace {
+// Exact tags outrank a shared primary language. Unknown tags carry no
+// language preference.
+int LanguageMatch(std::string_view lhs, std::string_view rhs) {
+  const auto equal = [](std::string_view a, std::string_view b) {
+    return a.size() == b.size() && !a.empty() &&
+           strncasecmp(a.data(), b.data(), a.size()) == 0;
+  };
+  const auto lhs_primary = lhs.substr(0, lhs.find_first_of("-_"));
+  const auto rhs_primary = rhs.substr(0, rhs.find_first_of("-_"));
+  if (equal(lhs_primary, "und") || equal(lhs_primary, "zxx") ||
+      !equal(lhs_primary, rhs_primary)) {
+    return 0;
+  }
+  return equal(lhs, rhs) ? 2 : 1;
+}
+
 std::shared_ptr<DataSource> OpenSubtitleData(
     const std::string& name,
     const std::shared_ptr<base::net::HTTPProvider>& http) {
@@ -652,11 +669,41 @@ bool AVPSubtitleDecoder::SupportsEmbedded(media::CodecId codec) {
 
 void AVPSubtitleDecoder::SelectDefaultTrack() {
   const auto source = playback_().source;
+  const auto audio = source->GetTrackInfo(media::MediaType::AUDIO);
+  const std::string_view audio_language =
+      audio && audio->track_info() ? audio->track_info()->description.language
+                                   : std::string_view();
+  using Priority = std::tuple<int, size_t, int, bool, bool>;
+  std::vector<std::pair<Priority, int32_t>> candidates;
   for (size_t i = 0, count = source->GetTrackCount(); i < count; ++i) {
     const auto track = source->GetTrackInfo(i);
-    if (track && track->stream_type() == media::MediaType::SUBTITLE &&
-        SupportsEmbedded(track->codec()) &&
-        SelectTrack(static_cast<int32_t>(i), true, false) == OK) {
+    if (!track || track->stream_type() != media::MediaType::SUBTITLE ||
+        !SupportsEmbedded(track->codec()) || !track->track_info()) {
+      continue;
+    }
+    const auto& description = track->track_info()->description;
+    const bool forced = (description.disposition & media::kTrackForced) != 0;
+    const bool is_default =
+        (description.disposition & media::kTrackDefault) != 0;
+    Priority priority{
+        forced && LanguageMatch(description.language, audio_language) ? 1
+        : is_default                                                  ? 2
+                                                                      : 3,
+        0, 0, false, false};
+    for (size_t preference = 0; preference < preferred_languages_.size();
+         ++preference) {
+      const int match =
+          LanguageMatch(description.language, preferred_languages_[preference]);
+      if (match != 0) {
+        priority = {0, preference, -match, forced, !is_default};
+        break;
+      }
+    }
+    candidates.emplace_back(priority, static_cast<int32_t>(i));
+  }
+  std::ranges::sort(candidates);
+  for (const auto& candidate : candidates) {
+    if (SelectTrack(candidate.second, true, false) == OK) {
       return;
     }
   }

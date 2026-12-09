@@ -56,6 +56,7 @@ public class PlayerActivity extends AppCompatActivity {
     private static final String TAG = "PlayerActivity";
     private static final float[] PLAYBACK_RATES = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
     private static final int SKIP_MS = 10_000;
+    private static final int AUTO_SUBTITLE_TRACK = -2;
     private static final long CONTROL_HIDE_DELAY_MS = 5_000;
     private static final long POSITION_UPDATE_INTERVAL_MS = 500;
 
@@ -99,6 +100,7 @@ public class PlayerActivity extends AppCompatActivity {
     private int restorePosition;
     private int videoTrack = -1;
     private int audioTrack = -1;
+    private int subtitleTrack = AUTO_SUBTITLE_TRACK;
 
     private final Runnable hideControls = () -> setControlsVisible(false);
     private final Runnable commitScrub = () -> seekTo(timeline.getProgress());
@@ -112,6 +114,7 @@ public class PlayerActivity extends AppCompatActivity {
             playbackRate = savedInstanceState.getFloat("rate", 1f);
             videoTrack = savedInstanceState.getInt("video_track", -1);
             audioTrack = savedInstanceState.getInt("audio_track", -1);
+            subtitleTrack = savedInstanceState.getInt("subtitle_track", AUTO_SUBTITLE_TRACK);
             controlsLocked = savedInstanceState.getBoolean("controls_locked");
         }
         getWindow()
@@ -252,6 +255,18 @@ public class PlayerActivity extends AppCompatActivity {
         try {
             AvpPlayer.Builder builder =
                     new AvpPlayer.Builder(this).setHttpProvider(new OkHttpHttpProvider(this));
+            List<String> subtitleLanguages = new ArrayList<>();
+            android.os.LocaleList locales = getResources().getConfiguration().getLocales();
+            for (int i = 0; i < locales.size(); i++) {
+                Locale locale = locales.get(i);
+                subtitleLanguages.add(locale.toLanguageTag());
+                try {
+                    subtitleLanguages.add(locale.getISO3Language());
+                } catch (java.util.MissingResourceException ignored) {
+                    // The BCP 47 tag is still usable.
+                }
+            }
+            builder.setPreferredSubtitleLanguages(subtitleLanguages.toArray(new String[0]));
             builder.setAudioPassthroughPolicy(settings.passthrough())
                     .setTunnelPlaybackConfig(settings.tunnelPlayback())
                     .setAudioOnly(audioOnly);
@@ -303,6 +318,7 @@ public class PlayerActivity extends AppCompatActivity {
                                         videoTrack = applyTrackSelection(p, videoTrack);
                                         audioTrack = applyTrackSelection(p, audioTrack);
                                         prepared = true;
+                                        restoreSubtitleSelection();
                                         videoOnly = !audioOnly && isVideoOnly(p);
                                         if (videoOnly) p.setPlaybackRate(playbackRate);
                                         findViewById(R.id.playerStatusPanel)
@@ -670,12 +686,28 @@ public class PlayerActivity extends AppCompatActivity {
         addPickedSubtitle();
     }
 
+    private void restoreSubtitleSelection() {
+        if (subtitleTrack == AUTO_SUBTITLE_TRACK) return;
+        if (subtitleTrack >= 0) {
+            if (!player.trySelectTrack(subtitleTrack, true)) subtitleTrack = AUTO_SUBTITLE_TRACK;
+            return;
+        }
+        for (TrackInfo track : getTracks(TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)) {
+            if (track.isSelected()) {
+                player.trySelectTrack(track.getTrackIndex(), false);
+                break;
+            }
+        }
+    }
+
     private void selectPickedSubtitle() {
         if (pendingSubtitleTrack < 0 || seeking || !prepared) return;
         for (TrackInfo track : getTracks(TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)) {
             if (track.getTrackIndex() != pendingSubtitleTrack) continue;
             pendingSubtitleTrack = -1;
-            if (!player.trySelectTrack(track.getTrackIndex(), true)) {
+            if (player.trySelectTrack(track.getTrackIndex(), true)) {
+                subtitleTrack = AUTO_SUBTITLE_TRACK;
+            } else {
                 showSubtitleError("Could not select subtitle");
             }
             return;
@@ -727,12 +759,18 @@ public class PlayerActivity extends AppCompatActivity {
                             int id =
                                     tracks.get((choice == 0 ? current : choice) - 1)
                                             .getTrackIndex();
-                            if (!player.trySelectTrack(id, choice != 0))
-                                Toast.makeText(
-                                                this,
-                                                "Subtitle track unavailable",
-                                                Toast.LENGTH_SHORT)
-                                        .show();
+                            if (player.trySelectTrack(id, choice != 0)) {
+                                subtitleTrack =
+                                        choice == 0
+                                                ? -1
+                                                : externalSubtitles.containsValue(id)
+                                                        ? AUTO_SUBTITLE_TRACK
+                                                        : id;
+                            } else {
+                                showSubtitleError("Subtitle track unavailable");
+                            }
+                        } else if (choice == 0) {
+                            subtitleTrack = -1;
                         }
                         window.dismiss();
                     });
@@ -1113,6 +1151,7 @@ public class PlayerActivity extends AppCompatActivity {
         state.putFloat("rate", playbackRate);
         state.putInt("video_track", videoTrack);
         state.putInt("audio_track", audioTrack);
+        state.putInt("subtitle_track", subtitleTrack);
         state.putBoolean("controls_locked", controlsLocked);
     }
 

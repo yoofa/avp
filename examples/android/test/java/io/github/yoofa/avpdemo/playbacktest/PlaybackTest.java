@@ -50,7 +50,7 @@ public final class PlaybackTest extends Instrumentation {
             int count = Integer.parseInt(arguments.getString("seeks"));
             File fixture =
                     new File(getTargetContext().getCacheDir(), arguments.getString("fixture"));
-            if ("overlay".equals(arguments.getString("mode"))) exerciseOverlay(fixture);
+            if (arguments.getString("mode", "").startsWith("overlay")) exerciseOverlay(fixture);
             else exercisePlayer(fixture, offload, count, result);
             result.putString("avp_result", "complete");
             finish(Activity.RESULT_OK, result);
@@ -102,7 +102,10 @@ public final class PlaybackTest extends Instrumentation {
                                     | android.hardware.display.DisplayManager
                                             .VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
             if (display == null) throw new AssertionError("Cannot create private display");
-            AvpPlayer player = new AvpPlayer.Builder(getTargetContext()).build();
+            AvpPlayer player =
+                    new AvpPlayer.Builder(getTargetContext())
+                            .setPreferredSubtitleLanguages("en-US", "eng")
+                            .build();
             android.app.Presentation[] window = new android.app.Presentation[1];
             try {
                 player.setOnPreparedListener(p -> prepared.set(true));
@@ -168,8 +171,9 @@ public final class PlaybackTest extends Instrumentation {
                 player.setDataSource(fixture.getPath());
                 player.prepare();
                 await("prepared", player, prepared::get);
-                if (!player.getTrackInfo(1).isSelected())
-                    throw new AssertionError("Embedded subtitle was not selected on prepare");
+                if (!player.getTrackInfo(2).isSelected())
+                    throw new AssertionError(
+                            "Preferred embedded subtitle was not selected on prepare");
                 player.start();
                 await(
                         "default subtitle rendered with advancing clock",
@@ -177,12 +181,12 @@ public final class PlaybackTest extends Instrumentation {
                         () -> player.getCurrentPosition() > 250 && whitePixels.get() > 30);
                 player.pause();
                 await("pause", player, () -> !player.isPlaying());
-                if (!player.trySelectTrack(1, false)) throw new AssertionError("Deselect subtitle");
-                await("cleared glyphs", player, () -> whitePixels.get() == 0);
-                if (!player.trySelectTrack(1, true))
+                if (!player.trySelectTrack(2, false)) throw new AssertionError("Deselect subtitle");
+                await("cleared subtitle pixels", player, () -> whitePixels.get() == 0);
+                if (!player.trySelectTrack(2, true))
                     throw new AssertionError("Select embedded subtitle");
                 await(
-                        "visible glyphs over paused SurfaceView",
+                        "visible subtitle over paused SurfaceView",
                         player,
                         () -> whitePixels.get() > 30);
             } finally {

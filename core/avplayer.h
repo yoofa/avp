@@ -56,7 +56,8 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
       bool audio_only,
       TunnelPlaybackConfig tunnel_playback_config = TunnelPlaybackConfig::OFF,
       int32_t audio_session_id = 0,
-      std::shared_ptr<AVSyncControllerImpl> clock = nullptr);
+      std::shared_ptr<AVSyncControllerImpl> clock = nullptr,
+      std::vector<std::string> preferred_subtitle_languages = {});
 
   ~AvPlayer() override;
 

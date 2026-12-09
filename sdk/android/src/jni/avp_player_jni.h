@@ -36,7 +36,8 @@ class AvpPlayerJni : public player::Player::Listener,
                player::AudioPassthroughPolicy audio_passthrough_policy,
                jboolean audio_only,
                player::TunnelPlaybackConfig tunnel_playback_config,
-               jint audio_session_id);
+               jint audio_session_id,
+               std::vector<std::string> preferred_subtitle_languages);
   ~AvpPlayerJni() override;
 
   // Player control methods (called from auto-generated JNI dispatch)

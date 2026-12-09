@@ -10,6 +10,8 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "base/data_source/data_source.h"
 #include "base/errors.h"
@@ -157,6 +159,12 @@ class Player {
       return *this;
     }
 
+    /** Sets preferred subtitle language tags in priority order. */
+    Builder& setPreferredSubtitleLanguages(std::vector<std::string> languages) {
+      preferred_subtitle_languages_ = std::move(languages);
+      return *this;
+    }
+
     Builder& setHttpProvider(std::shared_ptr<HTTPProvider> http_provider) {
       http_provider_ = std::move(http_provider);
       return *this;
@@ -180,6 +188,7 @@ class Player {
     bool audio_only_ = false;
     TunnelPlaybackConfig tunnel_playback_config_ = TunnelPlaybackConfig::OFF;
     int32_t audio_session_id_ = 0;
+    std::vector<std::string> preferred_subtitle_languages_;
   };
 
   /**

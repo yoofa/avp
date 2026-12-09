@@ -181,6 +181,36 @@ void RealPlayerIntegrationTest::ExerciseEmbeddedTracks(const char* path) {
   EXPECT_FALSE(output->visible);
 }
 
+TEST_F(RealPlayerIntegrationTest, SelectsPreferredDefaultOrForcedSubtitle) {
+  const char* video = std::getenv("AVP_TEST_SUBTITLE_POLICY_VIDEO");
+  const char* mode = std::getenv("AVP_TEST_SUBTITLE_POLICY_MODE");
+  if (!video || !mode) {
+    GTEST_SKIP();
+  }
+  const std::string_view policy(mode);
+  Player::Builder builder;
+  if (policy == "preferred") {
+    builder.setPreferredSubtitleLanguages({"en-US", "ENG"});
+  }
+  player = builder.build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  ASSERT_EQ(player->SetDataSource(video, {}), OK);
+  ASSERT_EQ(player->Prepare(), OK);
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  for (size_t i = 0; i < player->GetTrackCount(); ++i) {
+    bool selected = false;
+    const auto track = player->GetTrackInfo(i, &selected);
+    ASSERT_TRUE(track);
+    if (track->stream_type() != media::MediaType::SUBTITLE || !selected) {
+      continue;
+    }
+    EXPECT_EQ(track->track_info()->description.title, policy);
+    return;
+  }
+  ADD_FAILURE() << "No subtitle auto-selected for " << policy;
+}
+
 TEST_F(RealPlayerIntegrationTest, LocalBitmapSubtitleFixture) {
   const char* video = std::getenv("AVP_TEST_BITMAP_VIDEO");
   const char* sidecar = std::getenv("AVP_TEST_BITMAP_SIDECAR");

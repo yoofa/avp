@@ -61,7 +61,8 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
                    bool audio_only,
                    TunnelPlaybackConfig tunnel_playback_config,
                    int32_t audio_session_id,
-                   std::shared_ptr<AVSyncControllerImpl> clock)
+                   std::shared_ptr<AVSyncControllerImpl> clock,
+                   std::vector<std::string> preferred_subtitle_languages)
     : task_runner_factory_(ave::base::CreateDefaultTaskRunnerFactory()),
       content_source_factory_(std::move(content_source_factory)),
       codec_factory_(std::move(codec_factory)),
@@ -104,7 +105,8 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
             .listener = ListenerSnapshot()};
       },
       [this](const auto& msg) { return Submit(msg); },
-      [this] { RefreshQueryMetadata(); });
+      [this] { RefreshQueryMetadata(); },
+      std::move(preferred_subtitle_languages));
   player_looper_->setName("AvPlayer");
   callback_runner_ =
       std::make_unique<base::TaskRunner>(task_runner_factory_->CreateTaskRunner(

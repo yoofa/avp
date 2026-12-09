@@ -46,12 +46,14 @@ class AVPSubtitleDecoder {
       std::shared_ptr<HTTPProvider> http,
       std::function<Playback()> playback,
       std::function<status_t(const std::shared_ptr<media::Message>&)> submit,
-      std::function<void()> refresh)
+      std::function<void()> refresh,
+      std::vector<std::string> preferred_languages)
       : workers_(workers),
         http_provider_(std::move(http)),
         playback_(std::move(playback)),
         submit_(std::move(submit)),
-        refresh_(std::move(refresh)) {}
+        refresh_(std::move(refresh)),
+        preferred_languages_(std::move(preferred_languages)) {}
   int32_t AddSubtitleSource(std::string name,
                             std::shared_ptr<DataSource> data,
                             std::shared_ptr<DataSource> companion);
@@ -92,6 +94,7 @@ class AVPSubtitleDecoder {
   std::function<Playback()> playback_;
   std::function<status_t(const std::shared_ptr<media::Message>&)> submit_;
   std::function<void()> refresh_;
+  const std::vector<std::string> preferred_languages_;
   struct SubtitleTrack {
     std::shared_ptr<media::MediaMeta> meta;
     std::shared_ptr<media::SubtitleTimeline> timeline;

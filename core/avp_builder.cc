@@ -40,7 +40,7 @@ std::shared_ptr<Player> Player::Builder::build() {
       std::move(content_source_factory_), http_provider_,
       std::move(codec_factory_), std::move(audio_device_), sync_enabled_,
       passthrough_policy_, audio_only_, tunnel_playback_config_,
-      audio_session_id_);
+      audio_session_id_, nullptr, std::move(preferred_subtitle_languages_));
   return std::static_pointer_cast<Player>(player);
 }
 
