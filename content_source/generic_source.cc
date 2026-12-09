@@ -324,7 +324,9 @@ status_t GenericSource::OnSelectTrack(size_t track_index, bool select) {
 
   switch (stream_type) {
     case MediaType::SUBTITLE: {
-      if (meta->codec() != media::CodecId::AVE_CODEC_ID_SUBRIP) {
+      if (meta->codec() != media::CodecId::AVE_CODEC_ID_SUBRIP &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_WEBVTT &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE) {
         return INVALID_OPERATION;
       }
       if (subtitle_track_.source != source) {
@@ -767,6 +769,10 @@ status_t GenericSource::DoSeek(int64_t seek_time_us, SeekMode mode) {
   }
   if (video_track_.packet_source) {
     video_track_.packet_source->Clear();
+  }
+
+  if (subtitle_track_.packet_source) {
+    subtitle_track_.packet_source->Clear();
   }
 
   int64_t video_time_us = seek_time_us;

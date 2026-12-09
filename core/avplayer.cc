@@ -1280,7 +1280,6 @@ void AvPlayer::BeginSeek(int64_t time_us, SeekMode mode, bool notify) {
     return;
   }
   ActivatePendingSeek();
-  subtitles_->OnClockChanged(true);
   ++stream_generation_;
   AVE_LOG_IF(LS_INFO, base::AveConfig::GetInstance().seek_logs_enabled())
       << "[ave_seek] Seek flush: id=" << seek_generation_
@@ -1314,6 +1313,7 @@ void AvPlayer::ActivatePendingSeek() {
   active_seek_ = pending_seek_;
   pending_seek_.reset();
   ++seek_generation_;
+  subtitles_->OnSeek();
   active_seek_->started_us = base::TimeMicros();
   AVE_LOG(LS_INFO) << "[ave_seek] Seek start: id=" << seek_generation_
                    << " target_us=" << active_seek_->time_us
@@ -1410,6 +1410,7 @@ void AvPlayer::CompleteSeek(status_t error) {
     video_render_->PreviewOneFrame(std::move(presented));
     video_decoder_->Preview();
   }
+  subtitles_->ReadEmbeddedSubtitles();
   subtitles_->OnClockChanged(true);
   if (request.notify) {
     NotifyDriverSeekComplete();
@@ -1666,7 +1667,10 @@ void AvPlayer::onMessageReceived(const std::shared_ptr<Message>& message) {
         subtitle_selection =
             track_index >= AVPSubtitleDecoder::kExternalTrackBase ||
             (embedded &&
-             embedded->codec() == media::CodecId::AVE_CODEC_ID_SUBRIP);
+             (embedded->codec() == media::CodecId::AVE_CODEC_ID_SUBRIP ||
+              embedded->codec() == media::CodecId::AVE_CODEC_ID_WEBVTT ||
+              embedded->codec() ==
+                  media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE));
         if (subtitle_selection) {
           result =
               subtitles_->SelectTrack(static_cast<int32_t>(index), select != 0);

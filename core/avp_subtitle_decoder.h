@@ -58,6 +58,7 @@ class AVPSubtitleDecoder {
   void HandleSubtitle(const std::shared_ptr<media::Message>& msg);
   void ReadEmbeddedSubtitles();
   void ClearSubtitles();
+  void OnSeek();
   void Shutdown() {
     subtitle_worker_.reset();
     subtitle_output_.reset();
@@ -79,6 +80,7 @@ class AVPSubtitleDecoder {
 
  private:
   void UpdateSubtitles(bool force = false);
+  void EnsureWorker();
   base::TaskRunnerFactory& workers_;
   std::shared_ptr<HTTPProvider> http_provider_;
   std::function<Playback()> playback_;
@@ -95,9 +97,9 @@ class AVPSubtitleDecoder {
   std::atomic<int32_t> next_subtitle_id_{kExternalTrackBase};
   std::map<int32_t, SubtitleTrack> subtitle_tracks_;
   void SelectSubtitle(int32_t id);
-  void ResolveBitmap(int32_t id, int display);
+  void ResolveBitmap(int32_t id, int64_t display);
   int32_t pending_subtitle_ = -1;
-  std::pair<int32_t, int> bitmap_request_{-1, -1}, bitmap_cached_{-1, -1};
+  std::pair<int32_t, int64_t> bitmap_request_{-1, -1}, bitmap_cached_{-1, -1};
   media::SubtitleCues bitmap_cues_;
   int32_t selected_subtitle_ = -1;
   std::shared_ptr<SubtitleOutput> subtitle_output_;

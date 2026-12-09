@@ -60,9 +60,6 @@ ave_library("avplayer") {
     "//media/video:video_render",
   ]
 
-  if (enable_ffmpeg) {
-    defines = [ "AVE_SUBTITLE_PGS" ]
-  }
   cflags = [ "-Wno-multichar" ]
 }
 

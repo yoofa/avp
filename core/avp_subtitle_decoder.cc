@@ -62,14 +62,20 @@ void LoadSubtitle(const std::shared_ptr<Message>& result,
   }
   result->setInt32("error", media::ERROR_MALFORMED);
   if (bytes.starts_with("PG")) {
-#if defined(AVE_SUBTITLE_PGS)
     result->setObject("pgs", media::PgsSource::Open(std::move(bytes)));
-#else
-    result->setInt32("error", media::ERROR_UNSUPPORTED);
-#endif
     return;
   }
-  result->setObject("timeline", media::ParseSubRip(bytes));
+  std::string_view text(bytes);
+  if (text.starts_with("\xef\xbb\xbf")) {
+    text.remove_prefix(3);
+  }
+  if (text.starts_with("WEBVTT")) {
+    result->setInt32("codec",
+                     static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT));
+    result->setObject("timeline", media::ParseWebVtt(text));
+  } else {
+    result->setObject("timeline", media::ParseSubRip(bytes));
+  }
 }
 }  // namespace
 
@@ -132,13 +138,13 @@ status_t AVPSubtitleDecoder::SetSubtitleDelay(int64_t delay_us) {
 
 void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
   const auto play = playback_();
-  if (!play.source || selected_subtitle_ < 0 ||
+  if (!play.source || play.seeking || selected_subtitle_ < 0 ||
       selected_subtitle_ >= kExternalTrackBase) {
     return;
   }
-  auto& timeline = subtitle_tracks_[selected_subtitle_].timeline;
-  if (!timeline) {
-    timeline = std::make_shared<media::SubtitleTimeline>();
+  auto& track = subtitle_tracks_[selected_subtitle_];
+  if (!track.Ready()) {
+    track.timeline = std::make_shared<media::SubtitleTimeline>();
   }
   std::shared_ptr<media::MediaFrame> frame;
   bool changed = false;
@@ -146,18 +152,40 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
          frame) {
     auto start = frame->meta()->pts().us_or(-1);
     auto duration = frame->meta()->duration().us_or(0);
-    if (start >= 0 && duration > 0 && start <= INT64_MAX - duration &&
-        frame->size() && frame->data()) {
-      changed |= timeline->Add(
-          start, start + duration,
-          std::string_view(reinterpret_cast<const char*>(frame->data()),
-                           frame->size()));
+    if (track.pgs && frame->data()) {
+      changed |= track.pgs->AddPacket(start, {frame->data(), frame->size()});
+    } else if (track.timeline && start >= 0 && duration > 0 &&
+               start <= INT64_MAX - duration && frame->size() &&
+               frame->data()) {
+      const std::string_view payload(
+          reinterpret_cast<const char*>(frame->data()), frame->size());
+      if (frame->meta()->codec() == media::CodecId::AVE_CODEC_ID_WEBVTT) {
+        changed |= track.timeline->Add(start, start + duration,
+                                       media::WebVttPlainText(payload));
+      } else {
+        changed |= track.timeline->Add(start, start + duration, payload);
+      }
     }
   }
   if (changed) {
     UpdateSubtitles();
   }
 }
+void AVPSubtitleDecoder::OnSeek() {
+  for (auto& [id, track] : subtitle_tracks_) {
+    if (id < kExternalTrackBase && track.pgs) {
+      *track.cancelled = true;
+      track.cancelled = std::make_shared<std::atomic<bool>>(false);
+      track.pgs = std::make_shared<media::PgsSource>();
+    }
+  }
+  pending_subtitle_ = -1;
+  bitmap_request_ = bitmap_cached_ = {-1, -1};
+  bitmap_cues_.clear();
+  ++subtitle_generation_;
+  OnClockChanged(true);
+}
+
 void AVPSubtitleDecoder::ClearSubtitles() {
   const auto play = playback_();
   selected_subtitle_ = -1;
@@ -183,10 +211,10 @@ void AVPSubtitleDecoder::SelectSubtitle(int32_t id) {
   const auto play = playback_();
   pending_subtitle_ = -1;
   bitmap_request_ = {-1, -1};
-#if defined(AVE_SUBTITLE_PGS)
   auto it = subtitle_tracks_.find(id);
-  if (it != subtitle_tracks_.end() && it->second.pgs && subtitle_output_) {
-    int display =
+  if (id >= kExternalTrackBase && it != subtitle_tracks_.end() &&
+      it->second.pgs && subtitle_output_) {
+    int64_t display =
         it->second.pgs->DisplayAt(play.position_us - subtitle_delay_us_);
     if (display >= 0 && bitmap_cached_ != std::pair{id, display}) {
       pending_subtitle_ = id;
@@ -194,7 +222,6 @@ void AVPSubtitleDecoder::SelectSubtitle(int32_t id) {
       return;
     }
   }
-#endif
   if ((id < 0 || id >= kExternalTrackBase) && selected_subtitle_ >= 0 &&
       selected_subtitle_ < kExternalTrackBase) {
     play.source->SelectTrack(selected_subtitle_, false);
@@ -203,8 +230,14 @@ void AVPSubtitleDecoder::SelectSubtitle(int32_t id) {
   ++subtitle_generation_;
   UpdateSubtitles(true);
 }
-void AVPSubtitleDecoder::ResolveBitmap(int32_t id, int display) {
-#if defined(AVE_SUBTITLE_PGS)
+void AVPSubtitleDecoder::EnsureWorker() {
+  if (!subtitle_worker_) {
+    subtitle_worker_ =
+        std::make_unique<base::TaskRunner>(workers_.CreateTaskRunner(
+            "AvpSubtitle", base::TaskRunnerFactory::Priority::NORMAL));
+  }
+}
+void AVPSubtitleDecoder::ResolveBitmap(int32_t id, int64_t display) {
   if (bitmap_request_ == std::pair{id, display}) {
     return;
   }
@@ -212,7 +245,9 @@ void AVPSubtitleDecoder::ResolveBitmap(int32_t id, int display) {
   auto& track = subtitle_tracks_.at(id);
   auto msg = std::make_shared<Message>(kSubtitleBitmap, playback_().target);
   msg->setInt32("id", id);
-  msg->setInt32("display", display);
+  msg->setInt64("display", display);
+  msg->setObject("cancelled", track.cancelled);
+  EnsureWorker();
   subtitle_worker_->PostTask(
       [pgs = track.pgs, cancelled = track.cancelled, display, msg] {
         if (*cancelled) {
@@ -224,7 +259,6 @@ void AVPSubtitleDecoder::ResolveBitmap(int32_t id, int display) {
         }
         msg->post();
       });
-#endif
 }
 
 void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
@@ -242,10 +276,9 @@ void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
       !play.clearing) {
     snapshot = track->second.timeline->At(time);
   }
-#if defined(AVE_SUBTITLE_PGS)
   if (track != subtitle_tracks_.end() && track->second.pgs && !play.seeking &&
       play.state != State::kPlaybackCompleted && !play.clearing) {
-    int display = track->second.pgs->DisplayAt(time);
+    int64_t display = track->second.pgs->DisplayAt(time);
     snapshot.next_us = track->second.pgs->Next(display);
     if (bitmap_cached_ == std::pair{selected_subtitle_, display}) {
       snapshot.cues = bitmap_cues_;
@@ -253,7 +286,6 @@ void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
       ResolveBitmap(selected_subtitle_, display);
     }
   }
-#endif
   if (force || !last_cues_ || last_cues_->cues != snapshot.cues) {
     last_cues_ = std::make_shared<SubtitleCueGroup>(
         SubtitleCueGroup{.position_us = position,
@@ -297,11 +329,7 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
           .SetCodec(media::CodecId::AVE_CODEC_ID_SUBRIP);
       track.meta->track_info()->description.title =
           name.substr(name.find_last_of('/') + 1);
-      if (!subtitle_worker_) {
-        subtitle_worker_ =
-            std::make_unique<base::TaskRunner>(workers_.CreateTaskRunner(
-                "AvpSubtitle", base::TaskRunnerFactory::Priority::NORMAL));
-      }
+      EnsureWorker();
       auto done = std::make_shared<Message>(kSubtitleLoaded, play.target);
       done->setInt32("id", id);
       track.cancelled = std::make_shared<std::atomic<bool>>(false);
@@ -322,6 +350,12 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
         return;
       }
       msg->findObject("timeline", it->second.timeline);
+      int32_t codec = 0;
+      if (msg->findInt32("codec", &codec) &&
+          codec == static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT)) {
+        it->second.meta->SetMime("text/vtt")
+            .SetCodec(media::CodecId::AVE_CODEC_ID_WEBVTT);
+      }
       if (msg->findObject("pgs", it->second.pgs) && it->second.pgs) {
         it->second.meta->SetMime("application/pgs")
             .SetCodec(media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE);
@@ -348,10 +382,12 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
       break;
     }
     case kSubtitleBitmap: {
-#if defined(AVE_SUBTITLE_PGS)
-      int32_t display = -1;
-      msg->findInt32("display", &display);
-      if (bitmap_request_ != std::pair{id, display} ||
+      int64_t display = -1;
+      msg->findInt64("display", &display);
+      std::shared_ptr<std::atomic<bool>> cancelled;
+      msg->findObject("cancelled", cancelled);
+      if (!cancelled || *cancelled ||
+          bitmap_request_ != std::pair{id, display} ||
           !subtitle_tracks_.contains(id)) {
         return;
       }
@@ -360,12 +396,18 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
       if (!msg->findObject("cues", cues)) {
         if (pending_subtitle_ == id) {
           pending_subtitle_ = -1;
-        } else if (selected_subtitle_ == id) {
+        } else if (selected_subtitle_ == id && id >= kExternalTrackBase) {
           SelectSubtitle(-1);
         }
-        refresh_();
-        if (listener) {
-          listener->OnSubtitleError(id, media::ERROR_MALFORMED);
+        if (id < kExternalTrackBase) {
+          bitmap_cached_ = {id, display};
+          bitmap_cues_.clear();
+          UpdateSubtitles();
+        } else {
+          refresh_();
+          if (listener) {
+            listener->OnSubtitleError(id, media::ERROR_MALFORMED);
+          }
         }
         return;
       }
@@ -382,7 +424,6 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
       } else {
         UpdateSubtitles();
       }
-#endif
       break;
     }
     case kSubtitleRemove:
@@ -479,6 +520,14 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select) {
     auto result = play.source->SelectTrack(id, true);
     if (result != OK) {
       return result;
+    }
+    const auto meta = play.source->GetTrackInfo(static_cast<size_t>(id));
+    auto& track = subtitle_tracks_[id];
+    if (meta &&
+        meta->codec() == media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE &&
+        !track.pgs) {
+      track.pgs = std::make_shared<media::PgsSource>();
+      track.cancelled = std::make_shared<std::atomic<bool>>(false);
     }
   }
   SelectSubtitle(select ? id : -1);

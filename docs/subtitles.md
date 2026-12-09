@@ -4,13 +4,13 @@
 
 - Embedded SubRip and external UTF-8 SRT play through the same subtitle
   timeline, with track switching, delay, overlapping cues, and seek support.
-- External Blu-ray PGS (.sup) plays with FFmpeg enabled, including palette
+- External Blu-ray PGS (.sup) and Matroska PGS use a native decoder with palette
   transparency, multiple rectangles, and explicit clear events.
 - The Android SDK and demo render text and bitmap cues above the video
   SurfaceView. Subtitle selection uses the shared playback clock and can
   update the overlay while paused.
 - The Matroska demuxer publishes ASS/SSA, WebVTT, PGS, and VobSub track metadata
-  and packets. The player currently accepts only SubRip for embedded playback.
+  and packets. The player accepts embedded SubRip, PGS, and basic WebVTT.
 
 Select a subtitle by its published track ID. Embedded subtitles and external files
 appear in the same track list. Adding a source reserves an ID and starts loading
@@ -82,8 +82,9 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | --- | --- |
 | External SRT | UTF-8, optional BOM, CRLF/LF, multiline and overlapping cues. Full timing index supports forward and backward seeks. |
 | Embedded SubRip | Matroska UTF-8 blocks and timestamped SubRip packets from the FFmpeg demuxer. Selecting an embedded track drains packets already queued by the demuxer. Unselected tracks retain up to 256 recent packets each. Previously delivered cues remain in the player timeline. Matroska can also recover unseen spanning blocks when CueDuration and CueRelativePosition are present. Other inputs can miss an unseen cue which began before the seek point. |
-| Matroska ASS/SSA, WebVTT, PGS and VobSub | The Matroska demuxer publishes track metadata and raw subtitle packets. Playback currently supports selecting embedded SubRip. |
-| External Blu-ray PGS (.sup) | Requires GN `enable_ffmpeg=true`. Indexes the compressed file, replays from an epoch for random seeks, renders palette alpha, multiple rectangles and clear events. Cropped PGS objects are rejected. |
+| Matroska ASS/SSA and VobSub | The Matroska demuxer publishes track metadata and raw subtitle packets. |
+| External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. Layout settings, regions, inline style, and timed spans remain pending. |
+| Blu-ray PGS (.sup and Matroska) | Native C++ decoding with or without FFmpeg. Assembles display sets from packets and supports palette alpha, multiple rectangles, source-object cropping and clear events. Matroska seek recovery uses cue positions and replays up to 64 preceding packets per track. Files without suitable cues may recover only at the next self-contained display set. |
 | External transport | Local paths, file://, bounded seekable DataSource, HTTP(S) with a configured HTTP provider and known content length. Android content:// uses the descriptor overload. |
 
 The player keeps embedded track indices and gives external tracks separate IDs.
@@ -105,11 +106,9 @@ and ordered bitmap cues can also carry future libass output.
 
 ## Remaining work
 
-1. Share PGS decoding between .sup files and Matroska packets. Add a native PGS
-   backend and verify both inputs with `enable_ffmpeg=false`, including seek
-   recovery and clearing across display sets. Cropped PGS objects also need
-   support.
-2. Add styled SRT, WebVTT, TTML/IMSC1, and MP4 `tx3g` decoding or parsing.
+1. Extend Matroska PGS recovery for files without subtitle cue positions and
+   verify seek across split display sets in real-world files.
+2. Add styled SRT and WebVTT, TTML/IMSC1, and MP4 `tx3g` decoding or parsing.
    Reuse text and layout handling across external files, MKV/WebM, and
    MP4 `wvtt`/`stpp`. Add ASS/SSA rendering, including Matroska font
    attachments and animation, through a separate libass integration.
@@ -149,7 +148,10 @@ On an Android 12 tablet, the sample suite also verified embedded English and
 Chinese SubRip switching while paused and following seeks, external English
 and UTF-8 BOM Chinese SRT, overlapping cues, and external PGS rendering,
 clearing, and restoration after a seek. SRT markup currently remains literal.
-All four Matroska samples reported their expected subtitle tracks. This
-enumeration check covered the ASS, WebVTT, PGS, and VobSub tracks.
+All four Matroska samples reported their expected subtitle tracks. The
+Android arm64 Release build with `enable_ffmpeg=false` also passed overlay
+checks for the original `mkv/pgs.mkv` and `external/pgs/sample.sup` fixtures,
+including seek and a clear interval. Basic embedded and external WebVTT
+passed the same tablet playback checks.
 Secure surfaces, tunneled video and vendor HDR hardware planes require separate
 device validation.
