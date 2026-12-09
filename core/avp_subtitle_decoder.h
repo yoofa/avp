@@ -10,6 +10,7 @@
 #include "media/foundation/message.h"
 #include "media/subtitle/ass_subtitle.h"
 #include "media/subtitle/pgs.h"
+#include "media/subtitle/vobsub.h"
 
 namespace ave::player {
 class AVPSubtitleDecoder {
@@ -51,7 +52,9 @@ class AVPSubtitleDecoder {
         playback_(std::move(playback)),
         submit_(std::move(submit)),
         refresh_(std::move(refresh)) {}
-  int32_t AddSubtitleSource(std::string name, std::shared_ptr<DataSource> data);
+  int32_t AddSubtitleSource(std::string name,
+                            std::shared_ptr<DataSource> data,
+                            std::shared_ptr<DataSource> companion);
   status_t RemoveSubtitleSource(int32_t id);
   status_t SetSubtitleOutput(std::shared_ptr<SubtitleOutput> output);
   status_t SetSubtitleViewport(SubtitleViewport viewport);
@@ -94,9 +97,10 @@ class AVPSubtitleDecoder {
     std::shared_ptr<media::SubtitleTimeline> timeline;
     std::shared_ptr<media::PgsSource> pgs;
     std::shared_ptr<media::AssSubtitle> ass;
+    std::shared_ptr<media::VobSub> vobsub;
     std::shared_ptr<std::atomic<bool>> cancelled;
     int64_t file_size = 0;
-    bool Ready() const { return timeline || pgs || ass; }
+    bool Ready() const { return timeline || pgs || ass || vobsub; }
   };
   std::atomic<int32_t> next_subtitle_id_{kExternalTrackBase};
   std::map<int32_t, SubtitleTrack> subtitle_tracks_;

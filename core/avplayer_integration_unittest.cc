@@ -181,6 +181,114 @@ void RealPlayerIntegrationTest::ExerciseEmbeddedTracks(const char* path) {
   EXPECT_FALSE(output->visible);
 }
 
+TEST_F(RealPlayerIntegrationTest, LocalBitmapSubtitleFixture) {
+  const char* video = std::getenv("AVP_TEST_BITMAP_VIDEO");
+  const char* sidecar = std::getenv("AVP_TEST_BITMAP_SIDECAR");
+  const char* mode = std::getenv("AVP_TEST_BITMAP_MODE");
+  if (!video || !mode) {
+    GTEST_SKIP();
+  }
+  class Output final : public SubtitleOutput {
+   public:
+    void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+      uint64_t hash = 0;
+      for (const auto& cue : group->cues) {
+        const auto* bitmap = std::get_if<media::SubtitleBitmap>(&cue->content);
+        if (bitmap && !bitmap->pixels.empty()) {
+          hash = 1;
+          for (auto pixel : bitmap->pixels) {
+            hash = hash * 31 + pixel;
+          }
+        }
+      }
+      pixels = hash;
+    }
+    std::atomic<uint64_t> pixels{0};
+  };
+  auto output = std::make_shared<Output>();
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetVideoRender(std::make_shared<VideoCounter>());
+  player->SetSubtitleOutput(output);
+  player->SetSubtitleViewport(
+      {.width = 640, .height = 360, .right = 640, .bottom = 360});
+  ASSERT_EQ(player->SetDataSource(video, {}), OK);
+  ASSERT_EQ(player->Prepare(), OK);
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  const std::string_view kind(mode);
+
+  if (sidecar) {
+    const auto count = player->GetTrackCount();
+    int32_t id = -1;
+#if defined(AVE_TEST_FFMPEG_DEMUXER)
+    if (const char* companion = std::getenv("AVP_TEST_BITMAP_COMPANION")) {
+      id = player->AddSubtitleSource(
+          "Selected VobSub documents",
+          std::make_shared<base::FileSource>(sidecar),
+          std::make_shared<base::FileSource>(companion));
+    } else
+#endif
+    {
+      id = player->AddSubtitleSource(sidecar);
+    }
+    ASSERT_GE(id, 0);
+    ASSERT_TRUE(Wait([&] { return player->GetTrackCount() > count; }));
+    ASSERT_EQ(player->SelectTrack(id, true), OK);
+    const auto track = player->GetTrackInfo(count);
+    ASSERT_TRUE(track);
+    const auto expected = kind == "ssa" ? media::CodecId::AVE_CODEC_ID_SSA
+                          : kind == "vobsub"
+                              ? media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE
+                              : media::CodecId::AVE_CODEC_ID_ASS;
+    EXPECT_EQ(track->codec(), expected);
+  } else {
+    bool selected = false;
+    const auto meta = player->GetTrackInfo(2, &selected);
+    ASSERT_TRUE(meta);
+    ASSERT_TRUE(selected);
+    if (kind == "ass") {
+      const auto& fonts = meta->track_info()->subtitle_fonts;
+      ASSERT_TRUE(fonts);
+      ASSERT_EQ(fonts->size(), 2U);
+      EXPECT_EQ(fonts->front().name, "Quicksand-Light.ttf");
+      EXPECT_GT(fonts->front().data->size(), 1000U);
+    }
+  }
+
+  ASSERT_EQ(player->Start(), OK);
+  ASSERT_TRUE(
+      Wait([&] { return player->GetState() == PlayerState::kPlaying; }));
+  ASSERT_EQ(player->Pause(), OK);
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  const auto seek = [&](int position, bool visible) {
+    const auto next = events->seek.load() + 1;
+    EXPECT_EQ(player->SeekTo(position, SeekMode::SEEK_CLOSEST), OK);
+    const bool success = Wait([&] {
+      return events->seek >= next && (output->pixels != 0) == visible;
+    });
+    if (!success) {
+      ADD_FAILURE() << "Seek to " << position << " ms, seek callbacks "
+                    << events->seek << ", player error " << events->error
+                    << ", subtitle bitmap hash " << output->pixels;
+    }
+    return success;
+  };
+  const bool ass = kind == "ass";
+  ASSERT_TRUE(seek(1800, true));
+  const auto first = output->pixels.load();
+  ASSERT_TRUE(seek(ass ? 3800 : 5100, false));
+  ASSERT_TRUE(seek(ass ? 4500 : 6900, true));
+  const auto second = output->pixels.load();
+  EXPECT_NE(second, first);
+  if (ass) {
+    ASSERT_TRUE(seek(5200, true));
+    EXPECT_NE(output->pixels.load(), second);
+  }
+  ASSERT_TRUE(seek(1800, true));
+  EXPECT_EQ(output->pixels.load(), first);
+}
+
 #if defined(AVE_TEST_FFMPEG_DEMUXER)
 TEST(FFmpegSubtitleReadTest, NonBlockingReadOnlyConsumesInterleavedPackets) {
   const char* path = std::getenv("AVP_TEST_SUBTITLED");

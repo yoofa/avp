@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.util.Pair;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Surface;
@@ -61,12 +62,7 @@ public class PlayerActivity extends AppCompatActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ActivityResultLauncher<String[]> subtitlePicker =
             registerForActivityResult(
-                    new ActivityResultContracts.OpenDocument(),
-                    uri -> {
-                        if (uri == null) return;
-                        pendingSubtitle = uri;
-                        addPickedSubtitle();
-                    });
+                    new ActivityResultContracts.OpenMultipleDocuments(), this::onSubtitlesPicked);
     private FrameLayout root;
     private SurfaceView surfaceView;
     private View controls;
@@ -81,9 +77,9 @@ public class PlayerActivity extends AppCompatActivity {
 
     // Player ownership and UI state are confined to the main thread.
     private AvpPlayer player;
-    private Uri pendingSubtitle;
+    private Pair<Uri, Uri> pendingSubtitle;
     private int pendingSubtitleTrack = -1;
-    private final Map<Uri, Integer> externalSubtitles = new LinkedHashMap<>();
+    private final Map<Pair<Uri, Uri>, Integer> externalSubtitles = new LinkedHashMap<>();
     private PlaybackSettings settings;
     private boolean audioOnly;
     private boolean prepared;
@@ -589,25 +585,55 @@ public class PlayerActivity extends AppCompatActivity {
         }
     }
 
+    private void onSubtitlesPicked(List<Uri> uris) {
+        if (uris.isEmpty()) return;
+        Uri index = null;
+        Uri companion = null;
+        for (Uri uri : uris) {
+            String name = mediaTitle(uri, null);
+            if (name == null) continue;
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".idx")) index = uri;
+            if (lower.endsWith(".sub")) companion = uri;
+        }
+        if (uris.size() == 2 && index != null && companion != null) {
+            pendingSubtitle = Pair.create(index, companion);
+        } else if (uris.size() == 1 && index == null && companion == null) {
+            pendingSubtitle = Pair.create(uris.get(0), null);
+        } else {
+            showSubtitleError("Select one subtitle, or select both the .idx and .sub files");
+            return;
+        }
+        addPickedSubtitle();
+    }
+
     private void addPickedSubtitle() {
         if (pendingSubtitle == null || player == null || !prepared) return;
-        Uri uri = pendingSubtitle;
+        Pair<Uri, Uri> uri = pendingSubtitle;
         pendingSubtitle = null;
         Integer existing = externalSubtitles.get(uri);
         pendingSubtitleTrack = existing != null ? existing : openSubtitle(uri);
         selectPickedSubtitle();
     }
 
-    private int openSubtitle(Uri uri) {
-        String name = mediaTitle(uri, null);
-        try (AssetFileDescriptor file = getContentResolver().openAssetFileDescriptor(uri, "r")) {
-            if (file == null) throw new IOException("No file descriptor for subtitle");
-            int id = player.addSubtitleSource(name == null ? "Subtitle" : name, file);
+    private int openSubtitle(Pair<Uri, Uri> document) {
+        String name = mediaTitle(document.first, null);
+        try (AssetFileDescriptor file =
+                        getContentResolver().openAssetFileDescriptor(document.first, "r");
+                AssetFileDescriptor companion =
+                        document.second == null
+                                ? null
+                                : getContentResolver()
+                                        .openAssetFileDescriptor(document.second, "r")) {
+            if (file == null || (document.second != null && companion == null)) {
+                throw new IOException("No file descriptor for subtitle");
+            }
+            int id = player.addSubtitleSource(name == null ? "Subtitle" : name, file, companion);
             if (id < 0) {
                 showSubtitleError("Could not load subtitle (" + id + ")");
                 return -1;
             }
-            externalSubtitles.put(uri, id);
+            externalSubtitles.put(document, id);
             return id;
         } catch (IOException | SecurityException e) {
             Log.w(TAG, "Could not open subtitle", e);
@@ -627,7 +653,7 @@ public class PlayerActivity extends AppCompatActivity {
                 }
             }
         }
-        for (Map.Entry<Uri, Integer> entry : externalSubtitles.entrySet()) {
+        for (Map.Entry<Pair<Uri, Uri>, Integer> entry : externalSubtitles.entrySet()) {
             if (entry.getValue() == selected) {
                 pendingSubtitle = entry.getKey();
                 return;
@@ -636,9 +662,9 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     private void restorePickedSubtitles() {
-        List<Uri> sources = new ArrayList<>(externalSubtitles.keySet());
+        List<Pair<Uri, Uri>> sources = new ArrayList<>(externalSubtitles.keySet());
         externalSubtitles.clear();
-        for (Uri uri : sources) {
+        for (Pair<Uri, Uri> uri : sources) {
             if (!uri.equals(pendingSubtitle)) openSubtitle(uri);
         }
         addPickedSubtitle();

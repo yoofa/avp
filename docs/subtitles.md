@@ -14,8 +14,9 @@ imported track after it loads.
 - The Android SDK and demo render text and bitmap cues above the video
   SurfaceView. Subtitle selection uses the shared playback clock and can
   update the overlay while paused.
-- The Matroska demuxer publishes ASS/SSA, WebVTT, PGS, and VobSub track metadata
-  and packets. The player accepts embedded SubRip, PGS, and basic WebVTT.
+- Matroska ASS/SSA, PGS, WebVTT, SubRip, and VobSub tracks play through the
+  subtitle output. ASS/SSA uses libass to render styled and animated text and
+  Matroska font attachments.
 
 Select a subtitle by its published track ID. Embedded subtitles and external files
 appear in the same track list. Adding a source reserves an ID and starts loading
@@ -87,7 +88,8 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | --- | --- |
 | External SRT | UTF-8 and BOM-marked UTF-16, CRLF/LF, multiline and overlapping cues. Full timing index supports forward and backward seeks. |
 | Embedded SubRip | Matroska UTF-8 blocks and timestamped SubRip packets from the FFmpeg demuxer. Selecting an embedded track drains packets already queued by the demuxer. Unselected tracks retain up to 256 recent packets each. Previously delivered cues remain in the player timeline. Matroska can also recover unseen spanning blocks when CueDuration and CueRelativePosition are present. Other inputs can miss an unseen cue which began before the seek point. |
-| Matroska ASS/SSA and VobSub | The Matroska demuxer publishes track metadata and raw subtitle packets. |
+| External and Matroska ASS/SSA | libass rendering with Matroska font attachments, positioning, karaoke, transforms, fades, vector drawings, and composited layers. The player rerenders active animations against the media clock. |
+| Matroska and external VobSub | Native DVD subpicture decoding with RGB palettes, transparency, interlaced RLE, and SPU clear times. For local paths, either file can be supplied and the player looks for the same-stem companion. Android's system picker accepts both documents. The external reader selects the IDX default language stream. |
 | External TTML/IMSC1 and MP4 `stpp` | UTF-8 timed paragraphs, line breaks, overlapping cues, and percentage-based regions with vertical placement. MP4 cues are clipped to each sample's presentation interval. Supports TTML media time, including clock expressions with frames and subframes and h/m/s/ms/f/t offsets. Dynamic span timing, style rendering, SMPTE timecodes and wall-clock timing remain pending. |
 | MP4 `tx3g` and `wvtt` | Plain cue text using sample timestamps and durations. MP4 `tx3g` supports UTF-8 and BOM-marked UTF-16. Boxed WebVTT carries multiple cues and supports percentage-based cue placement and sizing. The indexed subtitle track can seek independently from audio and video. Text styles and tx3g placement remain pending. |
 | External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. External WebVTT supports percentage-based `line`, `position`, and `size`, with cue box anchors. Regions, line-number placement, vertical text, inline style, and timed spans remain pending. |
@@ -109,7 +111,7 @@ the tracks.
 External file loading is bounded (64 MiB per file, 96 MiB in admitted file sizes
 per session). Text parsing has a smaller limit. The PGS backend retains compressed
 input and decodes display sets on demand. Supplied video/viewport coordinates
-and ordered bitmap cues can also carry future libass output.
+and ordered bitmap cues also carry the libass output.
 
 ## Remaining work
 
@@ -117,11 +119,9 @@ and ordered bitmap cues can also carry future libass output.
    verify seek across split display sets in real-world files.
 2. Add styled SRT, WebVTT and MP4 `tx3g`, and extend TTML/IMSC1 with styling.
    Reuse text and layout handling across external files, MKV/WebM, and
-   MP4 `wvtt`/`stpp`. Add ASS/SSA rendering, including Matroska font
-   attachments and animation, through a separate libass integration.
-3. Add VobSub, DVB, and XSUB bitmap backends, including external IDX/SUB
-   pairing. Provide AVI and MPEG-PS readers for the sample files in builds
-   without FFmpeg, and verify their audio and video playback on Android.
+   MP4 `wvtt`/`stpp`.
+3. Add DVB and XSUB bitmap backends and DVD subtitles in MPEG-PS. Provide AVI
+   and MPEG-PS readers for builds without FFmpeg and verify playback on Android.
 4. Add DVB and Teletext track discovery and PES handling in MPEG-TS, including
    Teletext page 888. Extract CEA-608 and CEA-708 from H.264 SEI and decode the
    selected caption service.
@@ -143,6 +143,9 @@ autoninja -C out/Default_Release
 out/Default_Release/media_unittests
 out/Default_Release/player_unittests
 python3 avp/test/run_player_integration.py host --out out/Default_Release
+# Optionally verify original bitmap samples.
+python3 avp/test/run_player_integration.py host --out out/Default_Release \
+  --subtitle-fixtures ../media-test-asserts/subtitle_tests
 autoninja -C out/Android_Release_arm64
 python3 avp/test/run_player_integration.py android --out out/Debug_arm64 --mode overlay
 ```

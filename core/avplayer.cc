@@ -153,8 +153,10 @@ status_t AvPlayer::RemoveSubtitleSource(int32_t id) {
   return subtitles_->RemoveSubtitleSource(id);
 }
 int32_t AvPlayer::AddSubtitleSource(std::string name,
-                                    std::shared_ptr<DataSource> data) {
-  return subtitles_->AddSubtitleSource(std::move(name), std::move(data));
+                                    std::shared_ptr<DataSource> data,
+                                    std::shared_ptr<DataSource> companion) {
+  return subtitles_->AddSubtitleSource(std::move(name), std::move(data),
+                                       std::move(companion));
 }
 void AvPlayer::RefreshQueryMetadata() {
   AVE_DCHECK(player_looper_->isCurrentThread());

@@ -67,7 +67,14 @@ class AvpPlayerJni : public player::Player::Listener,
   // Volume
   void SetVolume(JNIEnv* env, jfloat left_volume, jfloat right_volume);
 
-  jint AddSubtitleSource(JNIEnv*, const std::string&, jint, jlong, jlong);
+  jint AddSubtitleSource(JNIEnv*,
+                         const std::string&,
+                         jint,
+                         jlong,
+                         jlong,
+                         jint,
+                         jlong,
+                         jlong);
   jint RemoveSubtitleSource(JNIEnv*, jint);
   jint SetSubtitleViewport(JNIEnv*, jint, jint, jfloat, jfloat, jfloat, jfloat);
   jint SetSubtitleDelay(JNIEnv*, jlong);

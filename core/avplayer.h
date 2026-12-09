@@ -110,7 +110,8 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   // Returns a reserved track ID, or a negative status. Loading is asynchronous.
   using Player::AddSubtitleSource;
   int32_t AddSubtitleSource(std::string name,
-                            std::shared_ptr<DataSource> data) override;
+                            std::shared_ptr<DataSource> data,
+                            std::shared_ptr<DataSource> companion) override;
   status_t RemoveSubtitleSource(int32_t id) override;
   status_t SetSubtitleOutput(std::shared_ptr<SubtitleOutput> output) override;
   status_t SetSubtitleViewport(SubtitleViewport viewport) override;

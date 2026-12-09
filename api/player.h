@@ -445,11 +445,14 @@ class Player {
   virtual status_t SetVolume(float left_volume, float right_volume) = 0;
 
   // Returns a reserved track ID, or a negative status. Loading is asynchronous.
-  int32_t AddSubtitleSource(std::string name) {
-    return AddSubtitleSource(std::move(name), {});
+  // For a VobSub pair, data is the IDX and companion is the SUB.
+  int32_t AddSubtitleSource(std::string name,
+                            std::shared_ptr<DataSource> data = {}) {
+    return AddSubtitleSource(std::move(name), std::move(data), {});
   }
   virtual int32_t AddSubtitleSource(std::string name,
-                                    std::shared_ptr<DataSource> data) = 0;
+                                    std::shared_ptr<DataSource> data,
+                                    std::shared_ptr<DataSource> companion) = 0;
   virtual status_t RemoveSubtitleSource(int32_t id) = 0;
   virtual status_t SetSubtitleOutput(
       std::shared_ptr<SubtitleOutput> output) = 0;

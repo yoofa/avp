@@ -7,6 +7,7 @@
 package io.github.yoofa.avp;
 
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.media.AudioManager;
 import android.util.Log;
 import android.view.Surface;
@@ -470,19 +471,28 @@ public class AvpPlayer {
 
     public int addSubtitleSource(String path) {
         checkNotReleased();
-        return AvpPlayerJni.get().addSubtitleSource(nativePlayer, path, -1, 0, -1);
+        return AvpPlayerJni.get().addSubtitleSource(nativePlayer, path, -1, 0, -1, -1, 0, -1);
     }
 
     /** The native player duplicates the descriptor before returning. */
-    public int addSubtitleSource(String title, android.content.res.AssetFileDescriptor fd) {
+    public int addSubtitleSource(String title, AssetFileDescriptor file) {
+        return addSubtitleSource(title, file, null);
+    }
+
+    /** Adds a VobSub pair. The file is the IDX and companion is the SUB. */
+    public int addSubtitleSource(
+            String title, AssetFileDescriptor file, @Nullable AssetFileDescriptor companion) {
         checkNotReleased();
         return AvpPlayerJni.get()
                 .addSubtitleSource(
                         nativePlayer,
                         title,
-                        fd.getParcelFileDescriptor().getFd(),
-                        fd.getStartOffset(),
-                        fd.getLength());
+                        file.getParcelFileDescriptor().getFd(),
+                        file.getStartOffset(),
+                        file.getLength(),
+                        companion == null ? -1 : companion.getParcelFileDescriptor().getFd(),
+                        companion == null ? 0 : companion.getStartOffset(),
+                        companion == null ? -1 : companion.getLength());
     }
 
     public int removeSubtitleSource(int id) {
@@ -810,7 +820,10 @@ public class AvpPlayer {
                 @JniType("std::string") String name,
                 int fd,
                 long offset,
-                long length);
+                long length,
+                int companionFd,
+                long companionOffset,
+                long companionLength);
 
         int removeSubtitleSource(long nativeAvpPlayerJni, int id);
 

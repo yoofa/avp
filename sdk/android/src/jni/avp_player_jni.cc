@@ -389,23 +389,30 @@ jint AvpPlayerJni::AddSubtitleSource(JNIEnv*,
                                      const std::string& name,
                                      jint fd,
                                      jlong offset,
-                                     jlong length) {
+                                     jlong length,
+                                     jint companion_fd,
+                                     jlong companion_offset,
+                                     jlong companion_length) {
   if (!player_) {
     return INVALID_OPERATION;
   }
-  std::shared_ptr<base::DataSource> data;
-  if (offset < 0 || length < -1) {
+  const auto open = [](jint descriptor, jlong start,
+                       jlong size) -> std::shared_ptr<base::DataSource> {
+    if (descriptor < 0 || start < 0 || size < -1) {
+      return nullptr;
+    }
+    const int copy = dup(descriptor);
+    return copy < 0 ? nullptr
+                    : std::make_shared<base::FileSource>(
+                          copy, start, size < 0 ? INT64_MAX - start : size);
+  };
+  auto data = open(fd, offset, length);
+  auto companion = open(companion_fd, companion_offset, companion_length);
+  if ((fd >= 0 && !data) || (companion_fd >= 0 && (!data || !companion))) {
     return BAD_VALUE;
   }
-  if (fd >= 0) {
-    int copy = dup(fd);
-    if (copy < 0) {
-      return BAD_VALUE;
-    }
-    data = std::make_shared<base::FileSource>(
-        copy, offset, length < 0 ? INT64_MAX - offset : length);
-  }
-  return player_->AddSubtitleSource(name, std::move(data));
+  return player_->AddSubtitleSource(name, std::move(data),
+                                    std::move(companion));
 }
 jint AvpPlayerJni::RemoveSubtitleSource(JNIEnv*, jint id) {
   return player_ ? player_->RemoveSubtitleSource(id) : INVALID_OPERATION;

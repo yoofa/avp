@@ -13,53 +13,103 @@ using media::MediaMeta;
 using media::Message;
 using State = PlayerState;
 namespace {
+std::shared_ptr<DataSource> OpenSubtitleData(
+    const std::string& name,
+    const std::shared_ptr<base::net::HTTPProvider>& http) {
+  std::string_view path(name);
+  if (path.starts_with("file://")) {
+    path.remove_prefix(7);
+  }
+  if (path.find("://") == path.npos) {
+    return std::make_shared<base::FileSource>(path.data());
+  }
+  if (!http || (strncasecmp(name.c_str(), "http://", 7) != 0 &&
+                strncasecmp(name.c_str(), "https://", 8) != 0)) {
+    return {};
+  }
+  auto connection = http->CreateConnection();
+  return connection ? std::make_shared<base::HTTPSource>(
+                          std::move(connection), name,
+                          std::unordered_map<std::string, std::string>{})
+                    : nullptr;
+}
+
+std::string ReadSubtitleData(const std::shared_ptr<DataSource>& source,
+                             const std::atomic<bool>& cancelled,
+                             off64_t limit) {
+  off64_t size = 0;
+  if (!source || source->GetSize(&size) != OK || size <= 0 || size > limit) {
+    return {};
+  }
+  std::string bytes(static_cast<size_t>(size), '\0');
+  for (size_t at = 0; at < bytes.size();) {
+    if (cancelled) {
+      return {};
+    }
+    const auto n = source->ReadAt(static_cast<off64_t>(at), bytes.data() + at,
+                                  std::min<size_t>(65536, bytes.size() - at));
+    if (n <= 0 || static_cast<size_t>(n) > bytes.size() - at) {
+      return {};
+    }
+    at += static_cast<size_t>(n);
+  }
+  return bytes;
+}
+
 void LoadSubtitle(const std::shared_ptr<Message>& result,
                   const std::atomic<bool>& cancelled,
                   const std::string& name,
                   std::shared_ptr<DataSource> source,
+                  std::shared_ptr<DataSource> companion,
                   const std::shared_ptr<base::net::HTTPProvider>& http) {
   if (cancelled) {
     return;
   }
+  constexpr off64_t kMaxBytes = 64 * 1024 * 1024;
   result->setInt32("error", media::ERROR_IO);
+  const size_t path_length = name.find_first_of("?#");
+  const auto path = std::string_view(name).substr(0, path_length);
+  const auto extension =
+      path.size() >= 4 ? path.substr(path.size() - 4) : std::string_view();
+  const bool idx =
+      extension.size() == 4 && strncasecmp(extension.data(), ".idx", 4) == 0;
+  const bool sub =
+      extension.size() == 4 && strncasecmp(extension.data(), ".sub", 4) == 0;
   if (!source) {
-    std::string_view path(name);
-    if (path.starts_with("file://")) {
-      path.remove_prefix(7);
-    }
-    if (path.find("://") != path.npos) {
-      if (!http || (strncasecmp(name.c_str(), "http://", 7) != 0 &&
-                    strncasecmp(name.c_str(), "https://", 8) != 0)) {
-        return;
+    source = OpenSubtitleData(name, http);
+    if (!companion && (idx || sub)) {
+      std::string pair_name = name;
+      pair_name.replace(path.size() - 4, 4, idx ? ".sub" : ".idx");
+      companion = OpenSubtitleData(pair_name, http);
+      if (sub) {
+        std::swap(source, companion);
       }
-      auto connection = http->CreateConnection();
-      if (!connection) {
-        return;
-      }
-      source = std::make_shared<base::HTTPSource>(
-          std::move(connection), name,
-          std::unordered_map<std::string, std::string>{});
-    } else {
-      source = std::make_shared<base::FileSource>(path.data());
     }
   }
-  off64_t size = 0;
-  if (source->GetSize(&size) != OK || size <= 0 || size > 64 * 1024 * 1024) {
+  if (companion || idx || sub) {
+    const auto index = ReadSubtitleData(source, cancelled, 2 * 1024 * 1024);
+    if (index.empty()) {
+      return;
+    }
+    const auto sectors = ReadSubtitleData(
+        companion, cancelled, kMaxBytes - static_cast<off64_t>(index.size()));
+    if (sectors.empty()) {
+      return;
+    }
+    result->setInt32("error", media::ERROR_MALFORMED);
+    result->setInt64("bytes",
+                     static_cast<int64_t>(index.size() + sectors.size()));
+    result->setObject(
+        "vobsub", media::VobSub::OpenPair(
+                      index, {reinterpret_cast<const uint8_t*>(sectors.data()),
+                              sectors.size()}));
     return;
   }
-  result->setInt64("bytes", size);
-  std::string bytes(static_cast<size_t>(size), '\0');
-  for (size_t at = 0; at < bytes.size();) {
-    if (cancelled) {
-      return;
-    }
-    auto n = source->ReadAt(static_cast<off64_t>(at), bytes.data() + at,
-                            std::min<size_t>(65536, bytes.size() - at));
-    if (n <= 0 || static_cast<size_t>(n) > bytes.size() - at) {
-      return;
-    }
-    at += static_cast<size_t>(n);
+  auto bytes = ReadSubtitleData(source, cancelled, kMaxBytes);
+  if (bytes.empty()) {
+    return;
   }
+  result->setInt64("bytes", static_cast<int64_t>(bytes.size()));
   result->setInt32("error", media::ERROR_MALFORMED);
   if (bytes.starts_with("PG")) {
     result->setObject("pgs", media::PgsSource::Open(std::move(bytes)));
@@ -98,7 +148,8 @@ void LoadSubtitle(const std::shared_ptr<Message>& result,
 
 int32_t AVPSubtitleDecoder::AddSubtitleSource(
     std::string name,
-    std::shared_ptr<DataSource> data) {
+    std::shared_ptr<DataSource> data,
+    std::shared_ptr<DataSource> companion) {
   if (name.empty()) {
     return BAD_VALUE;
   }
@@ -110,6 +161,7 @@ int32_t AVPSubtitleDecoder::AddSubtitleSource(
   msg->setWhat(kSubtitleAdd);
   msg->setString("name", name);
   msg->setObject("data", std::move(data));
+  msg->setObject("companion", std::move(companion));
   msg->setInt32("id", id);
   auto status = submit_(msg);
   return status == OK ? id : status;
@@ -175,6 +227,9 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
     auto duration = frame->meta()->duration().us_or(0);
     if (track.pgs && frame->data()) {
       changed |= track.pgs->AddPacket(start, {frame->data(), frame->size()});
+    } else if (track.vobsub && frame->data()) {
+      changed |= track.vobsub->AddPacket({frame->data(), frame->size()}, start,
+                                         duration);
     } else if (track.ass && frame->data()) {
       changed |= track.ass->AddPacket(
           {reinterpret_cast<const char*>(frame->data()), frame->size()}, start,
@@ -320,6 +375,11 @@ void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
       !play.clearing) {
     snapshot = track->second.timeline->At(time);
   }
+  if (track != subtitle_tracks_.end() && track->second.vobsub &&
+      !play.seeking && play.state != State::kPlaybackCompleted &&
+      !play.clearing) {
+    snapshot = track->second.vobsub->At(time);
+  }
   if (track != subtitle_tracks_.end() && track->second.ass && !play.seeking &&
       play.state != State::kPlaybackCompleted && !play.clearing) {
     const double width =
@@ -378,6 +438,8 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
       msg->findString("name", name);
       std::shared_ptr<DataSource> data;
       msg->findObject("data", data);
+      std::shared_ptr<DataSource> companion;
+      msg->findObject("companion", companion);
       auto& track = subtitle_tracks_[id];
       track.meta = MediaMeta::CreatePtr(MediaType::SUBTITLE,
                                         MediaMeta::FormatType::kTrack);
@@ -391,8 +453,9 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
       track.cancelled = std::make_shared<std::atomic<bool>>(false);
       subtitle_worker_->PostTask(
           [http = http_provider_, cancelled = track.cancelled,
-           name = std::move(name), data = std::move(data), done] {
-            LoadSubtitle(done, *cancelled, name, data, http);
+           name = std::move(name), data = std::move(data),
+           companion = std::move(companion), done] {
+            LoadSubtitle(done, *cancelled, name, data, companion, http);
             if (*cancelled) {
               return;
             }
@@ -415,6 +478,10 @@ void AVPSubtitleDecoder::HandleSubtitle(const std::shared_ptr<Message>& msg) {
                  static_cast<int32_t>(media::CodecId::AVE_CODEC_ID_WEBVTT)) {
         it->second.meta->SetMime("text/vtt")
             .SetCodec(media::CodecId::AVE_CODEC_ID_WEBVTT);
+      }
+      if (msg->findObject("vobsub", it->second.vobsub) && it->second.vobsub) {
+        it->second.meta->SetMime("application/vobsub")
+            .SetCodec(media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE);
       }
       if (msg->findObject("ass", it->second.ass) && it->second.ass) {
         it->second.meta->SetMime("text/x-ass")
@@ -575,6 +642,7 @@ bool AVPSubtitleDecoder::SupportsEmbedded(media::CodecId codec) {
     case media::CodecId::AVE_CODEC_ID_TTML:
     case media::CodecId::AVE_CODEC_ID_ASS:
     case media::CodecId::AVE_CODEC_ID_SSA:
+    case media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE:
     case media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE:
       return true;
     default:
@@ -626,6 +694,17 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select, bool notify) {
         return media::ERROR_MALFORMED;
       }
     }
+    std::shared_ptr<media::VobSub> vobsub;
+    if (meta && meta->codec() == media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE &&
+        !subtitle_tracks_[id].vobsub) {
+      const auto data = meta->private_data();
+      vobsub = media::VobSub::Open(
+          data ? std::string_view(data->data<char>(), data->size())
+               : std::string_view());
+      if (!vobsub) {
+        return media::ERROR_MALFORMED;
+      }
+    }
     ReadEmbeddedSubtitles();
     auto result = play.source->SelectTrackAt(id, true, play.position_us);
     if (result != OK) {
@@ -634,6 +713,9 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select, bool notify) {
     auto& track = subtitle_tracks_[id];
     if (ass) {
       track.ass = std::move(ass);
+    }
+    if (vobsub) {
+      track.vobsub = std::move(vobsub);
     }
     if (meta &&
         meta->codec() == media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE &&

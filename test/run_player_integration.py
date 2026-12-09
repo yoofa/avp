@@ -108,6 +108,32 @@ def run_host(args, fixtures):
             server.shutdown()
             thread.join()
 
+    if args.subtitle_fixtures:
+        root = args.subtitle_fixtures.resolve()
+        sidecar_video = fixtures / "subtitle-preview.mp4"
+        ffmpeg("-i", seek_mp4, "-c:v", "libx264", "-threads:v", "1",
+               "-g", "1", sidecar_video)
+        examples = (
+            ("mkv/ass_fonts.mkv", None, "ass"),
+            ("mkv/vobsub.mkv", None, "vobsub"),
+            (None, "external/ass/advanced_styles.ass", "ass"),
+            (None, "external/ass/basic.ass", "basic-ass"),
+            (None, "external/ssa/basic.ssa", "ssa"),
+            (None, "external/vobsub/sample.idx", "vobsub"),
+            (None, "external/vobsub/sample.sub", "vobsub"),
+            (None, "external/vobsub/sample.idx", "vobsub-pair"),
+        )
+        for media, subtitle, kind in examples:
+            print(f"\n=== Bitmap subtitle: {media or subtitle} ===", flush=True)
+            case = env.copy()
+            case["AVP_TEST_BITMAP_VIDEO"] = str(root / media if media else sidecar_video)
+            if kind == "vobsub-pair":
+                case["AVP_TEST_BITMAP_COMPANION"] = str(root / "external/vobsub/sample.sub")
+            case["AVP_TEST_BITMAP_MODE"] = "vobsub" if kind == "vobsub-pair" else kind
+            if subtitle:
+                case["AVP_TEST_BITMAP_SIDECAR"] = str(root / subtitle)
+            run(binary, "--gtest_filter=*LocalBitmapSubtitleFixture*", env=case, timeout=60)
+
 
 def run_android(args, fixtures):
     adb = ["adb", "-s", args.serial] if args.serial else ["adb"]
@@ -180,6 +206,8 @@ def main():
     commands = parser.add_subparsers(dest="platform", required=True)
     host = commands.add_parser("host", help="run Linux playback tests")
     host.add_argument("--out", type=Path, default=WORKSPACE / "out/Default")
+    host.add_argument("--subtitle-fixtures", type=Path,
+                      help="path to the optional subtitle_tests sample directory")
     android = commands.add_parser("android", help="run Android device seek stress")
     android.add_argument("--out", type=Path, default=WORKSPACE / "out/Debug_arm64")
     android.add_argument("--serial", help="adb device serial (or set ANDROID_SERIAL)")
