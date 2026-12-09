@@ -1,5 +1,10 @@
 # AVP subtitles
 
+During prepare, the player selects the first supported embedded subtitle track.
+You can switch tracks or turn subtitles off during playback. The Demo's
+**Add subtitle** action opens Android's system file picker and selects the
+imported track after it loads.
+
 ## Implemented so far
 
 - Embedded SubRip and external UTF-8 SRT play through the same subtitle

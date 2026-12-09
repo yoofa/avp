@@ -1,6 +1,7 @@
 package io.github.yoofa.avpdemo;
 
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
@@ -26,6 +27,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.button.MaterialButton;
@@ -54,6 +57,14 @@ public class PlayerActivity extends AppCompatActivity {
     private static final long POSITION_UPDATE_INTERVAL_MS = 500;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ActivityResultLauncher<String[]> subtitlePicker =
+            registerForActivityResult(
+                    new ActivityResultContracts.OpenDocument(),
+                    uri -> {
+                        if (uri == null) return;
+                        pendingSubtitle = uri;
+                        addPickedSubtitle();
+                    });
     private FrameLayout root;
     private SurfaceView surfaceView;
     private View controls;
@@ -68,6 +79,8 @@ public class PlayerActivity extends AppCompatActivity {
 
     // Player ownership and UI state are confined to the main thread.
     private AvpPlayer player;
+    private Uri pendingSubtitle;
+    private int pendingSubtitleTrack = -1;
     private final java.util.Set<Integer> externalSubtitles = new java.util.HashSet<>();
     private PlaybackSettings settings;
     private boolean audioOnly;
@@ -246,21 +259,21 @@ public class PlayerActivity extends AppCompatActivity {
             AvpPlayer opening = builder.build();
             player = opening;
             externalSubtitles.clear();
+            pendingSubtitleTrack = -1;
             opening.setSubtitleTrackListener(
                     new AvpPlayer.SubtitleTrackListener() {
                         @Override
                         public void onTracksChanged() {
-                            if (player == opening) updateTrackButtons();
+                            if (player != opening) return;
+                            selectPickedSubtitle();
+                            updateTrackButtons();
                         }
 
                         @Override
                         public void onSubtitleError(int id, int status) {
-                            if (player == opening)
-                                Toast.makeText(
-                                                PlayerActivity.this,
-                                                "Could not load subtitle (" + status + ")",
-                                                Toast.LENGTH_SHORT)
-                                        .show();
+                            if (player != opening) return;
+                            if (pendingSubtitleTrack == id) pendingSubtitleTrack = -1;
+                            showSubtitleError("Could not load subtitle (" + status + ")");
                         }
                     });
             opening.setSubtitleOutput(
@@ -308,6 +321,7 @@ public class PlayerActivity extends AppCompatActivity {
                                         if (restorePosition > 0 && length > 0)
                                             seekTo(restorePosition);
                                         restorePosition = 0;
+                                        addPickedSubtitle();
                                         updatePlaying();
                                         refreshControls();
                                         updateStatsPanel();
@@ -333,6 +347,7 @@ public class PlayerActivity extends AppCompatActivity {
                                     p,
                                     () -> {
                                         seeking = false;
+                                        selectPickedSubtitle();
                                         if (!scrubbing && !keyboardScrub) {
                                             updatePosition(p.getCurrentPosition());
                                         }
@@ -564,23 +579,49 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     private void addSubtitle() {
-        android.widget.EditText input = new android.widget.EditText(this);
-        input.setSingleLine(true);
-        input.setHint("/storage/…/subtitles.srt");
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("Add subtitle")
-                .setView(input)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton(
-                        "Add",
-                        (dialog, which) -> {
-                            if (player == null) return;
-                            String path = input.getText().toString().trim();
-                            if (path.isEmpty()) return;
-                            int id = player.addSubtitleSource(path);
-                            if (id >= 0) externalSubtitles.add(id);
-                        })
-                .show();
+        try {
+            // Subtitle extensions such as .sup and .srt may be reported as octet-stream.
+            subtitlePicker.launch(new String[] {"*/*"});
+        } catch (ActivityNotFoundException e) {
+            showSubtitleError("No system file picker is available");
+        }
+    }
+
+    private void addPickedSubtitle() {
+        if (pendingSubtitle == null || player == null || !prepared) return;
+        Uri uri = pendingSubtitle;
+        pendingSubtitle = null;
+        pendingSubtitleTrack = -1;
+        String name = mediaTitle(uri, null);
+        try (AssetFileDescriptor file = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (file == null) throw new IOException("No file descriptor for subtitle");
+            int id = player.addSubtitleSource(name == null ? "Subtitle" : name, file);
+            if (id < 0) {
+                showSubtitleError("Could not load subtitle (" + id + ")");
+                return;
+            }
+            externalSubtitles.add(id);
+            pendingSubtitleTrack = id;
+        } catch (IOException | SecurityException e) {
+            Log.w(TAG, "Could not open subtitle", e);
+            showSubtitleError("Could not open subtitle file");
+        }
+    }
+
+    private void selectPickedSubtitle() {
+        if (pendingSubtitleTrack < 0 || seeking || !prepared) return;
+        for (TrackInfo track : getTracks(TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)) {
+            if (track.getTrackIndex() != pendingSubtitleTrack) continue;
+            pendingSubtitleTrack = -1;
+            if (!player.trySelectTrack(track.getTrackIndex(), true)) {
+                showSubtitleError("Could not select subtitle");
+            }
+            return;
+        }
+    }
+
+    private void showSubtitleError(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     private void showTracks(int type) {
@@ -619,6 +660,7 @@ public class PlayerActivity extends AppCompatActivity {
                     labels,
                     selected,
                     (window, choice) -> {
+                        pendingSubtitleTrack = -1;
                         if (choice != current) {
                             int id =
                                     tracks.get((choice == 0 ? current : choice) - 1)
