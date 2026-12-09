@@ -42,8 +42,10 @@ import io.github.yoofa.media.MediaFormat;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /** Fullscreen AVP player with touch and directional controls. */
 public class PlayerActivity extends AppCompatActivity {
@@ -81,7 +83,7 @@ public class PlayerActivity extends AppCompatActivity {
     private AvpPlayer player;
     private Uri pendingSubtitle;
     private int pendingSubtitleTrack = -1;
-    private final java.util.Set<Integer> externalSubtitles = new java.util.HashSet<>();
+    private final Map<Uri, Integer> externalSubtitles = new LinkedHashMap<>();
     private PlaybackSettings settings;
     private boolean audioOnly;
     private boolean prepared;
@@ -205,6 +207,7 @@ public class PlayerActivity extends AppCompatActivity {
                                 @Override
                                 public void surfaceDestroyed(SurfaceHolder holder) {
                                     restorePosition = playbackPosition();
+                                    rememberPickedSubtitle();
                                     releasePlayer();
                                 }
                             });
@@ -258,7 +261,6 @@ public class PlayerActivity extends AppCompatActivity {
                     .setAudioOnly(audioOnly);
             AvpPlayer opening = builder.build();
             player = opening;
-            externalSubtitles.clear();
             pendingSubtitleTrack = -1;
             opening.setSubtitleTrackListener(
                     new AvpPlayer.SubtitleTrackListener() {
@@ -321,7 +323,7 @@ public class PlayerActivity extends AppCompatActivity {
                                         if (restorePosition > 0 && length > 0)
                                             seekTo(restorePosition);
                                         restorePosition = 0;
-                                        addPickedSubtitle();
+                                        restorePickedSubtitles();
                                         updatePlaying();
                                         refreshControls();
                                         updateStatsPanel();
@@ -591,21 +593,55 @@ public class PlayerActivity extends AppCompatActivity {
         if (pendingSubtitle == null || player == null || !prepared) return;
         Uri uri = pendingSubtitle;
         pendingSubtitle = null;
-        pendingSubtitleTrack = -1;
+        Integer existing = externalSubtitles.get(uri);
+        pendingSubtitleTrack = existing != null ? existing : openSubtitle(uri);
+        selectPickedSubtitle();
+    }
+
+    private int openSubtitle(Uri uri) {
         String name = mediaTitle(uri, null);
         try (AssetFileDescriptor file = getContentResolver().openAssetFileDescriptor(uri, "r")) {
             if (file == null) throw new IOException("No file descriptor for subtitle");
             int id = player.addSubtitleSource(name == null ? "Subtitle" : name, file);
             if (id < 0) {
                 showSubtitleError("Could not load subtitle (" + id + ")");
-                return;
+                return -1;
             }
-            externalSubtitles.add(id);
-            pendingSubtitleTrack = id;
+            externalSubtitles.put(uri, id);
+            return id;
         } catch (IOException | SecurityException e) {
             Log.w(TAG, "Could not open subtitle", e);
             showSubtitleError("Could not open subtitle file");
+            return -1;
         }
+    }
+
+    private void rememberPickedSubtitle() {
+        if (player == null || pendingSubtitle != null || externalSubtitles.isEmpty()) return;
+        int selected = pendingSubtitleTrack;
+        if (selected < 0) {
+            for (TrackInfo track : getTracks(TrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)) {
+                if (track.isSelected()) {
+                    selected = track.getTrackIndex();
+                    break;
+                }
+            }
+        }
+        for (Map.Entry<Uri, Integer> entry : externalSubtitles.entrySet()) {
+            if (entry.getValue() == selected) {
+                pendingSubtitle = entry.getKey();
+                return;
+            }
+        }
+    }
+
+    private void restorePickedSubtitles() {
+        List<Uri> sources = new ArrayList<>(externalSubtitles.keySet());
+        externalSubtitles.clear();
+        for (Uri uri : sources) {
+            if (!uri.equals(pendingSubtitle)) openSubtitle(uri);
+        }
+        addPickedSubtitle();
     }
 
     private void selectPickedSubtitle() {
@@ -646,13 +682,13 @@ public class PlayerActivity extends AppCompatActivity {
             }
             dialog.setNeutralButton("Add subtitle", (window, which) -> addSubtitle());
             if (selected > 0
-                    && externalSubtitles.contains(tracks.get(selected - 1).getTrackIndex())) {
+                    && externalSubtitles.containsValue(tracks.get(selected - 1).getTrackIndex())) {
                 int id = tracks.get(selected - 1).getTrackIndex();
                 dialog.setPositiveButton(
                         "Remove",
                         (window, which) -> {
                             player.removeSubtitleSource(id);
-                            externalSubtitles.remove(id);
+                            externalSubtitles.values().remove(id);
                         });
             }
             final int current = selected;
