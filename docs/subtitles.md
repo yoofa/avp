@@ -104,6 +104,7 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | MP4 `tx3g` and `wvtt` | Plain cue text using sample timestamps and durations. MP4 `tx3g` supports UTF-8 and BOM-marked UTF-16. Boxed WebVTT carries multiple cues and supports percentage-based cue placement and sizing. The indexed subtitle track can seek independently from audio and video. Text styles and tx3g placement remain pending. |
 | External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. External WebVTT supports percentage-based `line`, `position`, and `size`, with cue box anchors. Regions, line-number placement, vertical text, inline style, and timed spans remain pending. |
 | HLS subtitle renditions | The selected variant exposes its `EXT-X-MEDIA:TYPE=SUBTITLES` tracks. WebVTT supports `X-TIMESTAMP-MAP`, MPEGTS rollover, and an optional shared header. CMAF/fMP4 `stpp` supports IMSC1 text. The subtitle worker reads only the selected rendition and replaces its packet queue on switch or VOD seek. Live windows can align by `EXT-X-PROGRAM-DATE-TIME` when both playlists provide it. |
+| HLS in-band closed captions | H.264 in MPEG-TS exposes its declared CEA-608 channels and CEA-708 services. Caption commands use video PTS and a bounded packet history to restore the current screen during subtitle-only switches. Supports basic 608 pop-on, paint-on and roll-up, and 708 text windows with positioning, visibility and clearing. |
 | Blu-ray PGS (.sup and Matroska) | Native C++ decoding with or without FFmpeg. Assembles display sets from packets and supports palette alpha, multiple rectangles, source-object cropping and clear events. Matroska seek recovery uses cue positions and replays up to 64 preceding packets per track. Files without suitable cues may recover only at the next self-contained display set. |
 | External transport | Local paths, file://, bounded seekable DataSource, HTTP(S) with a configured HTTP provider and known content length. Android content:// uses the descriptor overload. |
 
@@ -134,11 +135,11 @@ and ordered bitmap cues also carry the libass output.
 3. Add DVB and XSUB bitmap backends and DVD subtitles in MPEG-PS. Provide AVI
    and MPEG-PS readers for builds without FFmpeg and verify playback on Android.
 4. Add DVB and Teletext track discovery and PES handling in MPEG-TS, including
-   Teletext page 888. Extract CEA-608 and CEA-708 from H.264 SEI and decode the
-   selected caption service.
-5. Expose HLS `CLOSED-CAPTIONS` services after implementing the in-band
-   CEA-608/708 decoder. Verify long-running live renditions and playlists
-   without a shared program-date-time anchor.
+   Teletext page 888. Extend CEA coverage to standalone MPEG-TS, HEVC and
+   fMP4, plus advanced characters, pen styles, and 708 delay commands.
+5. Verify long-running HLS live renditions and playlists without a shared
+   program-date-time anchor. Recover CEA screens whose state began before the
+   seek segment and is unavailable in the packet history.
 6. Add a DASH source and subtitle AdaptationSet handling, with subtitle reset
    and global timing across Period boundaries.
 
@@ -172,6 +173,12 @@ seeking in both directions, and preparing again after stop. A live WebVTT case
 checks a shared header, timestamp rollover, and alignment across different
 playlist sequence numbers and time zones.
 
+The host suite also checks default selection of CC1, paused switching to
+SERVICE1, caption erasure, and seek in both directions. The original
+`hls/closed_caption` fixture contains only one AAC access unit per segment
+and reverses the DTVCC start and data flags. Test copies stream-copy the video
+into video-only TS, and the 708 copy corrects the reversed flags.
+
 The Android overlay tests check automatic language selection and read composed
 SurfaceView pixels before and after deselection and reselection while paused.
 `overlay` uses text and `overlay-bitmap` uses an ASS drawing. Both use a
@@ -190,5 +197,7 @@ checks. The tx3g fixture also passed English/Chinese switching while paused.
 The original `ttml.mp4`, `basic_ttml1.ttml` and `imsc1_text.ttml` passed on
 the same tablet, including seek recovery for stpp and two simultaneous
 regions in the IMSC1 sample.
+An Android 12 tablet also displayed both the CC1 and SERVICE1 overlays from
+the HLS test copies using the Android arm64 Release APK.
 Secure surfaces, tunneled video and vendor HDR hardware planes require separate
 device validation.

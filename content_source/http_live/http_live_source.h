@@ -9,6 +9,7 @@
 #define AVP_CONTENT_SOURCE_HTTP_LIVE_HTTP_LIVE_SOURCE_H_
 
 #include <atomic>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -156,6 +157,8 @@ class HttpLiveSource : public ContentSource {
   void ResetLocked();
   void ResetSubtitleQueueLocked(int64_t position_us);
   void RequestSubtitlesLocked();
+  void QueueCaptionsLocked(
+      std::vector<std::shared_ptr<media::MediaFrame>> captions);
 
   std::shared_ptr<HTTPProvider> http_provider_;
 
@@ -173,6 +176,8 @@ class HttpLiveSource : public ContentSource {
   int64_t subtitle_position_us_ = 0;
   std::shared_ptr<PacketSource> subtitle_packet_source_;
   std::unique_ptr<SubtitleLoader> subtitle_loader_;
+  std::deque<std::shared_ptr<media::MediaFrame>> caption_history_;
+  bool has_caption_tracks_ = false;
 
   int64_t duration_us_ = -1;
   bool prepared_ = false;

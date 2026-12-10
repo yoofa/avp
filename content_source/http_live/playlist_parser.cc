@@ -326,31 +326,39 @@ status_t ParsePlaylist(const std::string& base_uri,
       if (it != attrs.end()) {
         variant.subtitle_group_id = it->second;
       }
+      if (auto captions = attrs.find("closed-captions");
+          captions != attrs.end()) {
+        variant.captions_group_id = captions->second;
+      }
       pending_variant = true;
       continue;
     }
 
     if (line.starts_with("#EXT-X-MEDIA:")) {
       auto attrs = ParseAttributes(line.substr(13));
-      const auto type_it = attrs.find("type");
-      const auto group_it = attrs.find("group-id");
-      const auto uri_it = attrs.find("uri");
-      if (type_it != attrs.end() && group_it != attrs.end() &&
-          uri_it != attrs.end() && !uri_it->second.empty()) {
-        const auto type = ToLower(type_it->second);
-        if (type == "audio" || type == "subtitles") {
-          MediaRendition rendition{
-              .group_id = group_it->second,
-              .uri = ResolveUri(base_uri, uri_it->second),
-              .name = attrs["name"],
-              .language = attrs["language"],
-              .is_forced = ParseYesNo(attrs["forced"]),
-              .is_default = ParseYesNo(attrs["default"]),
-              .autoselect = ParseYesNo(attrs["autoselect"])};
-          auto& renditions = type == "audio" ? playlist.audio_renditions
-                                             : playlist.subtitle_renditions;
-          renditions.push_back(std::move(rendition));
-        }
+      const auto type = ToLower(attrs["type"]);
+      const auto group = attrs["group-id"];
+      const auto uri = attrs["uri"];
+      if (group.empty()) {
+        continue;
+      }
+      MediaRendition rendition{
+          .group_id = group,
+          .uri = uri.empty() ? "" : ResolveUri(base_uri, uri),
+          .name = attrs["name"],
+          .language = attrs["language"],
+          .instream_id = attrs["instream-id"],
+          .is_forced = ParseYesNo(attrs["forced"]),
+          .is_default = ParseYesNo(attrs["default"]),
+          .autoselect = ParseYesNo(attrs["autoselect"]),
+      };
+      if (type == "closed-captions" && uri.empty() &&
+          !rendition.instream_id.empty()) {
+        playlist.caption_renditions.push_back(std::move(rendition));
+      } else if (type == "audio" && !uri.empty()) {
+        playlist.audio_renditions.push_back(std::move(rendition));
+      } else if (type == "subtitles" && !uri.empty()) {
+        playlist.subtitle_renditions.push_back(std::move(rendition));
       }
       continue;
     }

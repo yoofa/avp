@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <condition_variable>
 #include <cstring>
 #include <limits>
@@ -24,6 +25,7 @@
 #include "media/foundation/media_mimes.h"
 #include "media/modules/mpeg2ts/packet_source.h"
 #include "media/modules/mpeg2ts/ts_parser.h"
+#include "media/subtitle/cea_caption.h"
 #include "media/subtitle/subtitle.h"
 
 namespace ave {
@@ -912,7 +914,7 @@ status_t HttpLiveSource::SelectTrackAt(size_t track_index,
   const auto index = static_cast<size_t>(subtitle - subtitle_tracks_.begin());
   if (select) {
     selected_subtitle_ = index;
-    if (!subtitle_loader_) {
+    if (!subtitle->uri.empty() && !subtitle_loader_) {
       subtitle_loader_ = std::make_unique<SubtitleLoader>(http_provider_);
     }
   } else if (selected_subtitle_ == index) {
@@ -921,6 +923,12 @@ status_t HttpLiveSource::SelectTrackAt(size_t track_index,
     return OK;
   }
   ResetSubtitleQueueLocked(position_us);
+  if (select && subtitle->uri.empty()) {
+    const auto queue = std::atomic_load(&subtitle_packet_source_);
+    for (const auto& packet : caption_history_) {
+      queue->QueueAccessunit(packet);
+    }
+  }
   RequestSubtitlesLocked();
   return OK;
 }
@@ -940,6 +948,7 @@ void HttpLiveSource::ResetSubtitleQueueLocked(int64_t position_us) {
 
 void HttpLiveSource::RequestSubtitlesLocked() {
   if (!selected_subtitle_ ||
+      subtitle_tracks_[*selected_subtitle_].uri.empty() ||
       primary_stream_.next_segment_start_time_us <= subtitle_position_us_) {
     return;
   }
@@ -979,6 +988,7 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
       track.timestamp_offset_us = 0;
     }
 
+    caption_history_.clear();
     ResetSubtitleQueueLocked(seek_time_us);
     end_of_stream_ = false;
     dequeue_eos_.store(false, std::memory_order_release);
@@ -1127,6 +1137,8 @@ status_t HttpLiveSource::PrepareLocked() {
     ResetSubtitleQueueLocked(0);
   }
   subtitle_tracks_.clear();
+  caption_history_.clear();
+  has_caption_tracks_ = false;
   subtitle_anchors_.clear();
   program_date_origin_us_.reset();
 
@@ -1186,30 +1198,67 @@ status_t HttpLiveSource::RefreshPlaylistLocked(bool initial) {
       return err;
     }
 
+    const auto add_subtitle = [&](const http_live::MediaRendition& rendition,
+                                  media::CodecId codec, const char* mime,
+                                  std::optional<uint64_t> service) {
+      auto format = media::MediaMeta::CreatePtr(
+          MediaType::SUBTITLE, media::MediaMeta::FormatType::kTrack);
+      format->SetMime(mime).SetCodec(codec);
+      auto& description = format->track_info()->description;
+      description.id = service;
+      description.title = rendition.name;
+      if (!rendition.language.empty()) {
+        description.language = rendition.language;
+      }
+      if (rendition.is_default) {
+        description.disposition |= media::kTrackDefault;
+      }
+      if (rendition.is_forced) {
+        description.disposition |= media::kTrackForced;
+      }
+      subtitle_tracks_.push_back(
+          {.uri = rendition.uri, .format = std::move(format)});
+    };
     if (!variant->subtitle_group_id.empty()) {
       const bool ttml = variant->codecs.find("stpp") != std::string::npos;
       for (const auto& rendition : parsed.subtitle_renditions) {
-        if (rendition.group_id != variant->subtitle_group_id) {
+        if (rendition.group_id == variant->subtitle_group_id) {
+          add_subtitle(rendition,
+                       ttml ? media::CodecId::AVE_CODEC_ID_TTML
+                            : media::CodecId::AVE_CODEC_ID_WEBVTT,
+                       ttml ? "application/ttml+xml" : "text/vtt", {});
+        }
+      }
+    }
+    const bool annex_b =
+        !primary_stream_.playlist.segments.empty() &&
+        primary_stream_.playlist.segments.front().init_segment.uri.empty();
+    if (annex_b && !variant->captions_group_id.empty() &&
+        variant->captions_group_id != "NONE") {
+      for (const auto& rendition : parsed.caption_renditions) {
+        if (rendition.group_id != variant->captions_group_id) {
           continue;
         }
-        auto format = media::MediaMeta::CreatePtr(
-            MediaType::SUBTITLE, media::MediaMeta::FormatType::kTrack);
-        format->SetMime(ttml ? "application/ttml+xml" : "text/vtt")
-            .SetCodec(ttml ? media::CodecId::AVE_CODEC_ID_TTML
-                           : media::CodecId::AVE_CODEC_ID_WEBVTT);
-        auto& description = format->track_info()->description;
-        description.title = rendition.name;
-        if (!rendition.language.empty()) {
-          description.language = rendition.language;
+        std::string_view id = rendition.instream_id;
+        const bool digital = id.starts_with("SERVICE");
+        if (!digital && !id.starts_with("CC")) {
+          continue;
         }
-        if (rendition.is_default) {
-          description.disposition |= media::kTrackDefault;
+        id.remove_prefix(digital ? 7 : 2);
+        unsigned service = 0;
+        const auto* end = id.data() + id.size();
+        const auto number = std::from_chars(id.data(), end, service);
+        if (number.ec != std::errc{} || number.ptr != end || service == 0 ||
+            service > (digital ? 63U : 4U)) {
+          continue;
         }
-        if (rendition.is_forced) {
-          description.disposition |= media::kTrackForced;
-        }
-        subtitle_tracks_.push_back(
-            {.uri = rendition.uri, .format = std::move(format)});
+        add_subtitle(rendition,
+                     digital ? media::CodecId::AVE_CODEC_ID_EIA_708
+                             : media::CodecId::AVE_CODEC_ID_EIA_608,
+                     digital ? media::MEDIA_MIMETYPE_TEXT_CEA_708
+                             : media::MEDIA_MIMETYPE_TEXT_CEA_608,
+                     service);
+        has_caption_tracks_ = true;
       }
     }
 
@@ -1378,6 +1427,12 @@ status_t HttpLiveSource::LoadSegmentLocked(
     return err;
   }
 
+  if (&stream == &primary_stream_ && has_caption_tracks_ &&
+      segment.discontinuity) {
+    auto marker = media::MediaFrame::CreateShared(0, MediaType::SUBTITLE);
+    marker->meta()->SetPts(base::Timestamp::Micros(segment_start_time_us));
+    QueueCaptionsLocked({std::move(marker)});
+  }
   auto data_source =
       std::make_shared<MemoryDataSource>(segment.uri, std::move(bytes));
   err = LoadTsSegmentLocked(
@@ -1573,6 +1628,38 @@ status_t HttpLiveSource::FetchTextLocked(const std::string& url,
   return OK;
 }
 
+void HttpLiveSource::QueueCaptionsLocked(
+    std::vector<std::shared_ptr<media::MediaFrame>> captions) {
+  if (captions.empty()) {
+    return;
+  }
+  std::ranges::stable_sort(
+      captions, {}, [](const auto& packet) { return packet->meta()->pts(); });
+  const auto queue =
+      selected_subtitle_ && subtitle_tracks_[*selected_subtitle_].uri.empty()
+          ? std::atomic_load(&subtitle_packet_source_)
+          : nullptr;
+  for (auto& packet : captions) {
+    if (queue) {
+      queue->QueueAccessunit(packet);
+    }
+    caption_history_.push_back(std::move(packet));
+  }
+  constexpr size_t kMaxCaptionPackets = 4096;
+  constexpr int64_t kCaptionHistoryUs = 30'000'000;
+  const auto cutoff =
+      caption_history_.back()->meta()->pts().us() - kCaptionHistoryUs;
+  while (caption_history_.size() > kMaxCaptionPackets ||
+         caption_history_.front()->meta()->pts().us() < cutoff) {
+    caption_history_.pop_front();
+  }
+  if (queue) {
+    if (auto callback = notify()) {
+      callback->OnFetchData(MediaType::SUBTITLE);
+    }
+  }
+}
+
 status_t HttpLiveSource::QueueTsPacketsLocked(
     MediaType media_type,
     const std::shared_ptr<media::mpeg2ts::PacketSource>& source,
@@ -1582,6 +1669,9 @@ status_t HttpLiveSource::QueueTsPacketsLocked(
     return UNKNOWN_ERROR;
   }
 
+  const bool extract = has_caption_tracks_ && media_type == MediaType::VIDEO &&
+                       track->format->mime() == media::MEDIA_MIMETYPE_VIDEO_AVC;
+  std::vector<std::shared_ptr<media::MediaFrame>> captions;
   size_t packet_count = 0;
   for (;;) {
     std::shared_ptr<media::MediaFrame> packet;
@@ -1595,6 +1685,7 @@ status_t HttpLiveSource::QueueTsPacketsLocked(
                           << (media_type == MediaType::AUDIO ? "audio"
                                                              : "video")
                           << " at segment_start_us=" << segment_start_time_us;
+      QueueCaptionsLocked(std::move(captions));
       return OK;
     }
     if (err != OK) {
@@ -1606,6 +1697,15 @@ status_t HttpLiveSource::QueueTsPacketsLocked(
     }
 
     NormalizeTsFrameTimestampLocked(track, packet, segment_start_time_us);
+    if (extract && packet->data()) {
+      auto bytes = media::ExtractH264Captions({packet->data(), packet->size()});
+      if (!bytes.empty()) {
+        auto caption = media::MediaFrame::CreateSharedAsCopy(
+            bytes.data(), bytes.size(), MediaType::SUBTITLE);
+        caption->meta()->SetPts(packet->meta()->pts());
+        captions.push_back(std::move(caption));
+      }
+    }
     track->packet_source->QueueAccessunit(packet);
     ++packet_count;
   }
@@ -1766,6 +1866,13 @@ status_t HttpLiveSource::FinishPrepareLocked() {
   if (tracks_.empty()) {
     return UNKNOWN_ERROR;
   }
+  const auto* video = FindTrackLocked(MediaType::VIDEO);
+  if (has_caption_tracks_ &&
+      (!video || video->format->mime() != media::MEDIA_MIMETYPE_VIDEO_AVC)) {
+    std::erase_if(subtitle_tracks_,
+                  [](const auto& track) { return track.uri.empty(); });
+    has_caption_tracks_ = false;
+  }
   for (size_t i = 0; i < subtitle_tracks_.size(); ++i) {
     subtitle_tracks_[i].index = tracks_.size() + i;
   }
@@ -1781,6 +1888,8 @@ void HttpLiveSource::ResetLocked() {
   tracks_.clear();
   selected_subtitle_.reset();
   subtitle_tracks_.clear();
+  caption_history_.clear();
+  has_caption_tracks_ = false;
   subtitle_anchors_.clear();
   program_date_origin_us_.reset();
   ResetSubtitleQueueLocked(0);

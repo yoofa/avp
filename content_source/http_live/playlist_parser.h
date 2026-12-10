@@ -26,6 +26,7 @@ struct VariantPlaylistItem {
   std::string codecs;
   std::string audio_group_id;
   std::string subtitle_group_id;
+  std::string captions_group_id;
 };
 
 struct MediaRendition {
@@ -33,6 +34,7 @@ struct MediaRendition {
   std::string uri;
   std::string name;
   std::string language;
+  std::string instream_id;
   bool is_forced = false;
   bool is_default = false;
   bool autoselect = false;
@@ -70,6 +72,7 @@ struct Playlist {
   std::vector<VariantPlaylistItem> variants;
   std::vector<MediaRendition> audio_renditions;
   std::vector<MediaRendition> subtitle_renditions;
+  std::vector<MediaRendition> caption_renditions;
   std::vector<MediaPlaylistSegment> segments;
 };
 

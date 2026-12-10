@@ -17,6 +17,49 @@ APP = "io.github.yoofa.avpdemo"
 INSTRUMENTATION = f"{APP}.playbacktest/.PlaybackTest"
 
 
+def prepare_cea_fixture(source, target, repair_dtvcc):
+    """Keep the original video and captions while dropping the truncated audio."""
+    target.mkdir()
+    for playlist in source.glob("*.m3u8"):
+        text = playlist.read_text(encoding="utf-8")
+        (target / playlist.name).write_text(
+            text.replace("#EXT-X-VERSION:4", "#EXT-X-VERSION:7")
+                .replace(",mp4a.40.2", ""),
+            encoding="utf-8",
+        )
+    signature = b"\xb5\x00\x31GA94\x03"
+    for segment in source.glob("*.ts"):
+        if not repair_dtvcc:
+            ffmpeg("-i", segment, "-map", "0:v:0", "-c", "copy", target / segment.name)
+            continue
+        data = bytearray(segment.read_bytes())
+        pos = data.find(signature)
+        starts = continuations = 0
+        # The fixture stores DTVCC start and data flags the wrong way around.
+        # Its complete DTVCC triplets fit in one TS packet.
+        while pos >= 0:
+            flags = pos + len(signature)
+            if data[flags] & 0x40:
+                for k in range(data[flags] & 31):
+                    header = flags + 2 + 3 * k
+                    if header // 188 != flags // 188:
+                        break
+                    if data[header] == 0xfe:
+                        starts += 1
+                        data[header] = 0xff
+                    elif data[header] == 0xff:
+                        continuations += 1
+                        data[header] = 0xfe
+            pos = data.find(signature, flags)
+        if starts != 6 or continuations != 37:
+            raise ValueError(f"{segment}: unexpected DTVCC fixture layout")
+        with tempfile.NamedTemporaryFile(suffix=".ts") as corrected:
+            corrected.write(data)
+            corrected.flush()
+            ffmpeg("-i", corrected.name, "-map", "0:v:0", "-c", "copy",
+                   target / segment.name)
+
+
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
@@ -111,6 +154,9 @@ def run_host(args, fixtures):
         (fixtures / "hls-subtitles").symlink_to(
             args.subtitle_fixtures.resolve() / "hls", target_is_directory=True
         )
+        cea_source = args.subtitle_fixtures.resolve() / "hls" / "closed_caption"
+        prepare_cea_fixture(cea_source, fixtures / "closed-caption-608", False)
+        prepare_cea_fixture(cea_source, fixtures / "closed-caption-708", True)
         live = fixtures / "webvtt-live"
         live.mkdir()
         (live / "master.m3u8").write_text(
@@ -170,6 +216,12 @@ def run_host(args, fixtures):
                         f"{rendition}/master.m3u8"
                     )
                     run(binary, "--gtest_filter=*HlsSubtitleRendition*",
+                        env=env, timeout=60)
+                for path in ("closed-caption-608", "closed-caption-708"):
+                    env["AVP_TEST_HLS_CAPTIONS_URL"] = (
+                        f"http://127.0.0.1:{server.server_port}/{path}/master.m3u8"
+                    )
+                    run(binary, "--gtest_filter=*HlsInBandCaptions*",
                         env=env, timeout=60)
         finally:
             server.shutdown()

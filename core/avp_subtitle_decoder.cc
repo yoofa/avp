@@ -243,7 +243,11 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
          frame) {
     auto start = frame->meta()->pts().us_or(-1);
     auto duration = frame->meta()->duration().us_or(0);
-    if (track.pgs && frame->data()) {
+    if (track.cea && start >= 0) {
+      changed |= track.cea->AddPacket(
+          start, frame->size() ? std::span(frame->data(), frame->size())
+                               : std::span<uint8_t>());
+    } else if (track.pgs && frame->data()) {
       changed |= track.pgs->AddPacket(start, {frame->data(), frame->size()});
     } else if (track.vobsub && frame->data()) {
       changed |= track.vobsub->AddPacket({frame->data(), frame->size()}, start,
@@ -296,6 +300,9 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
 }
 void AVPSubtitleDecoder::OnSeek() {
   for (auto& [id, track] : subtitle_tracks_) {
+    if (track.cea) {
+      track.cea->Reset();
+    }
     if (id < kExternalTrackBase && track.pgs) {
       *track.cancelled = true;
       track.cancelled = std::make_shared<std::atomic<bool>>(false);
@@ -394,6 +401,10 @@ void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
   const auto position = std::max<int64_t>(0, play.position_us);
   const int64_t time = position - subtitle_delay_us_;
   const auto track = subtitle_tracks_.find(selected_subtitle_);
+  if (track != subtitle_tracks_.end() && track->second.cea && !play.seeking &&
+      play.state != State::kPlaybackCompleted && !play.clearing) {
+    snapshot = track->second.cea->At(time);
+  }
   if (track != subtitle_tracks_.end() && track->second.timeline &&
       !play.seeking && play.state != State::kPlaybackCompleted &&
       !play.clearing) {
@@ -660,6 +671,8 @@ void AVPSubtitleDecoder::ForEachExternalTrack(
 }
 bool AVPSubtitleDecoder::SupportsEmbedded(media::CodecId codec) {
   switch (codec) {
+    case media::CodecId::AVE_CODEC_ID_EIA_608:
+    case media::CodecId::AVE_CODEC_ID_EIA_708:
     case media::CodecId::AVE_CODEC_ID_SUBRIP:
     case media::CodecId::AVE_CODEC_ID_WEBVTT:
     case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
@@ -765,6 +778,12 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select, bool notify) {
       return result;
     }
     auto& track = subtitle_tracks_[id];
+    if (meta && (meta->codec() == media::CodecId::AVE_CODEC_ID_EIA_608 ||
+                 meta->codec() == media::CodecId::AVE_CODEC_ID_EIA_708)) {
+      track.cea = std::make_shared<media::CeaCaption>(
+          meta->codec() == media::CodecId::AVE_CODEC_ID_EIA_708,
+          static_cast<int>(meta->track_info()->description.id.value_or(1)));
+    }
     if (ass) {
       track.ass = std::move(ass);
     }

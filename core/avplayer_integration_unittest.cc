@@ -537,6 +537,83 @@ TEST_F(RealPlayerIntegrationTest, ExternalHttpSubtitleDuringPause) {
       Wait([&] { return !output->visible && player->GetTrackCount() == 1U; }));
   EXPECT_EQ(player->GetState(), PlayerState::kPaused);
 }
+TEST_F(RealPlayerIntegrationTest, HlsInBandCaptionsSwitchAndSeek) {
+  const char* url = std::getenv("AVP_TEST_HLS_CAPTIONS_URL");
+  if (!url) {
+    GTEST_SKIP();
+  }
+  const bool digital = std::string_view(url).find("/closed-caption-708/") !=
+                       std::string_view::npos;
+  class Output final : public SubtitleOutput {
+   public:
+    void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+      int service = 0;
+      int segment = 0;
+      for (const auto& cue : group->cues) {
+        const auto* text = std::get_if<std::string>(&cue->content);
+        if (!text) {
+          continue;
+        }
+        if (text->find("[HLS CC1") != std::string::npos) {
+          service = 608;
+        } else if (text->find("[HLS S1") != std::string::npos) {
+          service = 708;
+        }
+        if (text->find("#01]") != std::string::npos) {
+          segment = 1;
+        } else if (text->find("#04]") != std::string::npos) {
+          segment = 4;
+        }
+      }
+      visible = service * 10 + segment;
+    }
+    std::atomic<int> visible{0};
+  };
+  auto output = std::make_shared<Output>();
+  player = Player::Builder()
+               .setHttpProvider(std::make_shared<base::net::CurlHttpProvider>())
+               .build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetSubtitleOutput(output);
+  player->SetVideoRender(std::make_shared<VideoCounter>());
+  player->SetDataSource(url, {});
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  ASSERT_EQ(player->GetTrackCount(), 3U);
+  bool selected = false;
+  const auto cc1 = player->GetTrackInfo(1, &selected);
+  ASSERT_TRUE(cc1 && selected);
+  EXPECT_EQ(cc1->codec(), media::CodecId::AVE_CODEC_ID_EIA_608);
+  const auto service1 = player->GetTrackInfo(2, &selected);
+  ASSERT_TRUE(service1 && !selected);
+  EXPECT_EQ(service1->codec(), media::CodecId::AVE_CODEC_ID_EIA_708);
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible == 6081; }));
+  player->Pause();
+  ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  if (digital) {
+    ASSERT_EQ(player->SelectTrack(2, true), OK);
+    ASSERT_TRUE(Wait([&] { return output->visible == 7081; }));
+    EXPECT_EQ(events->seek, 0);
+  }
+  ASSERT_EQ(player->SeekTo(20000), OK);
+  ASSERT_TRUE(Wait([&] { return events->seek == 1; }));
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible == (digital ? 7084 : 6084); }));
+  ASSERT_TRUE(Wait([&] {
+    int position = 0;
+    return player->GetCurrentPosition(&position) == OK && position >= 22'300 &&
+           output->visible == 0;
+  }));
+  ASSERT_EQ(player->SeekTo(2000), OK);
+  ASSERT_TRUE(Wait([&] {
+    return events->seek == 2 && output->visible == (digital ? 7081 : 6081);
+  }));
+  ASSERT_EQ(player->SelectTrack(digital ? 2 : 1, false), OK);
+  EXPECT_EQ(output->visible, 0);
+}
+
 TEST_F(RealPlayerIntegrationTest, HlsSubtitleRenditionSwitchAndSeek) {
   const char* url = std::getenv("AVP_TEST_HLS_SUBTITLE_URL");
   if (!url) {
