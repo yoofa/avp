@@ -96,6 +96,7 @@ class ContentSource {
      * fetched.
      */
     virtual void OnFetchData(MediaType stream_type) = 0;
+    virtual void OnSubtitleTracksChanged() {}
   };
 
   ContentSource() = default;

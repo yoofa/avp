@@ -101,6 +101,7 @@ class GenericSource : public Handler, public ContentSource {
                       int64_t* first_pts_us = nullptr) REQUIRES(lock_);
   status_t OnSelectTrack(size_t track_index, bool select, int64_t position_us)
       REQUIRES(lock_);
+  void AddDiscoveredSubtitleTracks() REQUIRES(lock_);
   void ReadQueuedSubtitles(int64_t horizon_us = 0, int64_t seek_us = -1)
       REQUIRES(lock_);
   status_t DoSeek(int64_t seek_time_us, SeekMode mode) REQUIRES(lock_);
@@ -133,6 +134,7 @@ class GenericSource : public Handler, public ContentSource {
   std::shared_ptr<media::DemuxerFactory> demuxer_factory_;
   std::shared_ptr<media::Demuxer> demuxer_;
 
+  size_t next_demuxer_track_ = 0;
   std::vector<std::shared_ptr<MediaSource>> sources_ GUARDED_BY(lock_);
   // selected track indices
   Track audio_track_ GUARDED_BY(lock_);

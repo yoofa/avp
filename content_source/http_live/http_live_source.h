@@ -23,6 +23,7 @@
 #include "base/net/http/http_provider.h"
 #include "media/foundation/media_meta.h"
 #include "media/modules/demuxer/isobmff/movie_parser.h"
+#include "media/subtitle/cea_caption.h"
 
 #include "../../api/content_source/content_source.h"
 #include "../../content_source/http_live/playlist_parser.h"
@@ -181,6 +182,8 @@ class HttpLiveSource : public ContentSource {
   std::unique_ptr<SubtitleLoader> subtitle_loader_;
   std::deque<std::shared_ptr<media::MediaFrame>> caption_history_;
   bool has_caption_tracks_ = false;
+  bool discover_caption_tracks_ = true;
+  media::CeaServiceProbe caption_probe_;
   bool caption_preroll_pending_ = false;
 
   int64_t duration_us_ = -1;

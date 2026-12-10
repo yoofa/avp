@@ -297,6 +297,12 @@ TEST_F(RealPlayerIntegrationTest, BroadcastSubtitleTracksRender) {
   player->SetDataSource(path, {});
   player->Prepare();
   ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  const bool late = fixture.ends_with("/late_cea608.ts");
+  if (late) {
+    ASSERT_EQ(player->GetTrackCount(), 2U);
+    player->Start();
+    ASSERT_TRUE(Wait([&] { return player->GetTrackCount() == 3U; }));
+  }
   ASSERT_EQ(player->GetTrackCount(), 3U);
   bool selected = false;
   const auto track = player->GetTrackInfo(2, &selected);
@@ -304,7 +310,9 @@ TEST_F(RealPlayerIntegrationTest, BroadcastSubtitleTracksRender) {
   if (fixture.find("teletext") != fixture.npos) {
     EXPECT_EQ(track->track_info()->description.id, 888U);
   }
-  player->Start();
+  if (!late) {
+    player->Start();
+  }
   ASSERT_TRUE(Wait([&] { return output->visible == (bitmap ? 2 : 1); }))
       << events->error;
   ASSERT_EQ(player->SelectTrack(2, false), OK);
@@ -680,6 +688,22 @@ TEST_F(RealPlayerIntegrationTest, HlsInBandCaptionsSwitchAndSeek) {
   player->SetDataSource(url, {});
   player->Prepare();
   ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  const std::string_view playlist(url);
+  if (playlist.ends_with("/none.m3u8")) {
+    ASSERT_EQ(player->GetTrackCount(), 1U);
+    player->Start();
+    ASSERT_TRUE(Wait([&] {
+      int position = 0;
+      return player->GetCurrentPosition(&position) == OK && position >= 2000;
+    }));
+    EXPECT_EQ(player->GetTrackCount(), 1U);
+    EXPECT_EQ(output->visible, 0);
+    return;
+  }
+  if (playlist.ends_with("/video.m3u8")) {
+    player->Start();
+    ASSERT_TRUE(Wait([&] { return player->GetTrackCount() == 3U; }));
+  }
   ASSERT_EQ(player->GetTrackCount(), 3U);
   bool selected = false;
   const auto cc1 = player->GetTrackInfo(1, &selected);
@@ -688,7 +712,9 @@ TEST_F(RealPlayerIntegrationTest, HlsInBandCaptionsSwitchAndSeek) {
   const auto service1 = player->GetTrackInfo(2, &selected);
   ASSERT_TRUE(service1 && !selected);
   EXPECT_EQ(service1->codec(), media::CodecId::AVE_CODEC_ID_EIA_708);
-  player->Start();
+  if (!playlist.ends_with("/video.m3u8")) {
+    player->Start();
+  }
   ASSERT_TRUE(Wait([&] { return output->visible == 6081; }));
   player->Pause();
   ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));

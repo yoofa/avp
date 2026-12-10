@@ -280,6 +280,7 @@ public class PlayerActivity extends AppCompatActivity {
                             if (player != opening) return;
                             selectPickedSubtitle();
                             updateTrackButtons();
+                            updateStatsPanel();
                         }
 
                         @Override

@@ -1014,6 +1014,7 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
     }
 
     caption_history_.clear();
+    caption_probe_.ResetPacket();
     caption_preroll_pending_ =
         selected_subtitle_ && subtitle_tracks_[*selected_subtitle_].uri.empty();
     ResetSubtitleQueueLocked(seek_time_us);
@@ -1166,6 +1167,8 @@ status_t HttpLiveSource::PrepareLocked() {
   subtitle_tracks_.clear();
   caption_history_.clear();
   has_caption_tracks_ = false;
+  discover_caption_tracks_ = true;
+  caption_probe_ = {};
   caption_preroll_pending_ = false;
   subtitle_anchors_.clear();
   program_date_origin_us_.reset();
@@ -1286,6 +1289,8 @@ status_t HttpLiveSource::RefreshPlaylistLocked(bool initial) {
         has_caption_tracks_ = true;
       }
     }
+    discover_caption_tracks_ =
+        !has_caption_tracks_ && variant->captions_group_id != "NONE";
 
     const auto* audio_rendition =
         http_live::SelectAudioRendition(parsed, variant->audio_group_id);
@@ -1598,8 +1603,9 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
       }
       packets = FindTrackLocked(type)->packet_source;
     }
-    const auto codec = has_caption_tracks_ ? CaptionVideoCodec(*track.format)
-                                           : media::CodecId::AVE_CODEC_ID_NONE;
+    const auto codec = (has_caption_tracks_ || discover_caption_tracks_)
+                           ? CaptionVideoCodec(*track.format)
+                           : media::CodecId::AVE_CODEC_ID_NONE;
     size_t length_size = 0;
     if (codec != media::CodecId::AVE_CODEC_ID_NONE) {
       const auto config = track.format->private_data();
@@ -1729,7 +1735,33 @@ void HttpLiveSource::QueueCaptionsLocked(
       selected_subtitle_ && subtitle_tracks_[*selected_subtitle_].uri.empty()
           ? std::atomic_load(&subtitle_packet_source_)
           : nullptr;
+  const auto previous_count = subtitle_tracks_.size();
   for (auto& packet : captions) {
+    if (discover_caption_tracks_) {
+      if (!packet->size()) {
+        caption_probe_.ResetPacket();
+      }
+      for (const auto& service :
+           caption_probe_.Parse({packet->data(), packet->size()})) {
+        const auto codec = service.digital
+                               ? media::CodecId::AVE_CODEC_ID_EIA_708
+                               : media::CodecId::AVE_CODEC_ID_EIA_608;
+        auto format = media::MediaMeta::CreatePtr(
+            MediaType::SUBTITLE, media::MediaMeta::FormatType::kTrack);
+        format
+            ->SetMime(service.digital ? media::MEDIA_MIMETYPE_TEXT_CEA_708
+                                      : media::MEDIA_MIMETYPE_TEXT_CEA_608)
+            .SetCodec(codec);
+        auto& description = format->track_info()->description;
+        description.id = service.number;
+        description.title = (service.digital ? "SERVICE" : "CC") +
+                            std::to_string(service.number);
+        subtitle_tracks_.push_back(
+            {.index = tracks_.size() + subtitle_tracks_.size(),
+             .format = std::move(format)});
+        has_caption_tracks_ = true;
+      }
+    }
     if (queue) {
       queue->QueueAccessunit(packet);
     }
@@ -1743,8 +1775,11 @@ void HttpLiveSource::QueueCaptionsLocked(
          caption_history_.front()->meta()->pts().us() < cutoff) {
     caption_history_.pop_front();
   }
-  if (queue) {
-    if (auto callback = notify()) {
+  if (auto callback = notify()) {
+    if (prepared_ && previous_count != subtitle_tracks_.size()) {
+      callback->OnSubtitleTracksChanged();
+    }
+    if (queue) {
       callback->OnFetchData(MediaType::SUBTITLE);
     }
   }
@@ -1759,7 +1794,8 @@ status_t HttpLiveSource::QueueTsPacketsLocked(
     return UNKNOWN_ERROR;
   }
 
-  const auto codec = has_caption_tracks_ && media_type == MediaType::VIDEO
+  const auto codec = (has_caption_tracks_ || discover_caption_tracks_) &&
+                             media_type == MediaType::VIDEO
                          ? CaptionVideoCodec(*track->format)
                          : media::CodecId::AVE_CODEC_ID_NONE;
   std::vector<std::shared_ptr<media::MediaFrame>> captions;
@@ -1978,6 +2014,8 @@ void HttpLiveSource::ResetLocked() {
   subtitle_tracks_.clear();
   caption_history_.clear();
   has_caption_tracks_ = false;
+  discover_caption_tracks_ = true;
+  caption_probe_ = {};
   caption_preroll_pending_ = false;
   subtitle_anchors_.clear();
   program_date_origin_us_.reset();

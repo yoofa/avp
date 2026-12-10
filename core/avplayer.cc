@@ -970,6 +970,7 @@ class AvPlayer::SourceNotify : public ContentSource::Notify {
   void OnCompletion() override;
   void OnError(status_t error) override;
   void OnFetchData(MediaType type) override;
+  void OnSubtitleTracksChanged() override;
 
  private:
   const std::shared_ptr<Message> prototype_;
@@ -1040,6 +1041,12 @@ void AvPlayer::SourceNotify::OnFetchData(MediaType stream_type) {
   auto msg = prototype_->dup();
   msg->setInt32(kWhat, kWhatSourceFetchData);
   msg->setInt32(kMediaType, static_cast<int32_t>(stream_type));
+  msg->post();
+}
+
+void AvPlayer::SourceNotify::OnSubtitleTracksChanged() {
+  auto msg = prototype_->dup();
+  msg->setInt32(kWhat, kWhatSourceSubtitleTracksChanged);
   msg->post();
 }
 
@@ -1515,6 +1522,28 @@ void AvPlayer::OnSourceNotify(const std::shared_ptr<Message>& msg) {
                    result != INVALID_OPERATION) {
           HandleDecoderError(result);
         }
+      }
+      break;
+    }
+    case kWhatSourceSubtitleTracksChanged: {
+      if (!source_ || CurrentState() == State::kPreparing) {
+        break;
+      }
+      bool first_subtitle = false;
+      {
+        std::scoped_lock lock(snapshot_mutex_);
+        first_subtitle =
+            std::ranges::none_of(query_metadata_.tracks, [](const auto& entry) {
+              return entry.info &&
+                     entry.info->stream_type() == MediaType::SUBTITLE;
+            });
+      }
+      if (first_subtitle && subtitles_->Selected() < 0 && !active_seek_) {
+        subtitles_->SelectDefaultTrack();
+      }
+      RefreshQueryMetadata();
+      if (auto listener = ListenerSnapshot()) {
+        listener->OnSubtitleTracksChanged();
       }
       break;
     }

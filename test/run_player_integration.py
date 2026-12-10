@@ -332,10 +332,22 @@ def run_host(args, fixtures):
                     )
                     run(binary, "--gtest_filter=*HlsSubtitleRendition*",
                         env=env, timeout=60)
-                for path in ("closed-caption-608", "closed-caption-708",
-                             "closed-caption-708-fmp4", "closed-caption-preroll"):
+                cea = fixtures / "closed-caption-708"
+                master = (cea / "master.m3u8").read_text(encoding="utf-8")
+                (cea / "none.m3u8").write_text(
+                    "\n".join(line.replace('CLOSED-CAPTIONS="cc"', "CLOSED-CAPTIONS=NONE")
+                              for line in master.splitlines()
+                              if not line.startswith("#EXT-X-MEDIA:")) + "\n",
+                    encoding="utf-8",
+                )
+                for path in ("closed-caption-608/master.m3u8",
+                             "closed-caption-708/master.m3u8",
+                             "closed-caption-708/video.m3u8",
+                             "closed-caption-708/none.m3u8",
+                             "closed-caption-708-fmp4/master.m3u8",
+                             "closed-caption-preroll/master.m3u8"):
                     env["AVP_TEST_HLS_CAPTIONS_URL"] = (
-                        f"http://127.0.0.1:{server.server_port}/{path}/master.m3u8"
+                        f"http://127.0.0.1:{server.server_port}/{path}"
                     )
                     run(binary, "--gtest_filter=*HlsInBandCaptions*",
                         env=env, timeout=60)
@@ -358,6 +370,22 @@ def run_host(args, fixtures):
                 sample.write_bytes(corrected)
             case = env | {"AVP_TEST_BROADCAST_SUBTITLE": str(sample)}
             run(binary, "--gtest_filter=*BroadcastSubtitleTracksRender*", env=case, timeout=30)
+        # Put captions beyond the demuxer's initial probe without a long intro.
+        intro = fixtures / "intro.ts"
+        clip = fixtures / "captions.ts"
+        source = root / "mpegts" / "cea608.ts"
+        ffmpeg("-i", source, "-t", "4", "-c", "copy", "-bsf:v",
+               "filter_units=remove_types=6", intro)
+        ffmpeg("-i", source, "-t", "8", "-c", "copy", clip)
+        concat = fixtures / "concat.txt"
+        concat.write_text("file intro.ts\nfile captions.ts\n", encoding="utf-8")
+        late = fixtures / "late_cea608.ts"
+        ffmpeg("-f", "concat", "-i", concat,
+               "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+               "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+               "-shortest", "-muxrate", "6000000", late)
+        case = env | {"AVP_TEST_BROADCAST_SUBTITLE": str(late)}
+        run(binary, "--gtest_filter=*BroadcastSubtitleTracksRender*", env=case, timeout=30)
         unindexed = fixtures / "pgs-no-cue-positions.mkv"
         remove_matroska_cue_offsets(root / "mkv" / "pgs.mkv", unindexed)
         case = env | {

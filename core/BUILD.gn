@@ -263,9 +263,7 @@ executable("player_integration_unittests") {
     "//test:test_support",
   ]
   if (enable_ffmpeg) {
-    deps += [
-      "//media/modules/demuxer/ffmpeg:ffmpeg_demuxer_factory",
-    ]
+    deps += [ "//media/modules/demuxer/ffmpeg:ffmpeg_demuxer_factory" ]
     defines = [ "AVE_TEST_FFMPEG_DEMUXER" ]
   }
   if (is_linux) {

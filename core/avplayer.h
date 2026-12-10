@@ -158,6 +158,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
     kWhatSourceCompletion = 'sCmp',
     kWhatSourceError = 'sErr',
     kWhatSourceFetchData = 'sFch',
+    kWhatSourceSubtitleTracksChanged = 'sStc',
     kWhatSourceFeedDone = 'sFed',
 
     kWhatScanSources = 'scan',

@@ -434,6 +434,7 @@ status_t GenericSource::InitFromDataSource() {
   lock_.lock();
 
   source_format_ = source_format;
+  next_demuxer_track_ = num_tracks;
 
   if (source_format_ != nullptr) {
     duration_us_ = source_format_->duration().us_or(-1);
@@ -734,6 +735,7 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
       }
     }
     lock_.lock();
+    AddDiscoveredSubtitleTracks();
     if (demuxer_->SeekAffectsAllTracks()) {
       ReadQueuedSubtitles();
     } else if (!media_packets.empty() &&
@@ -767,6 +769,26 @@ status_t GenericSource::ReadBuffer(MediaType track_type,
     }
   }
   return OK;
+}
+
+void GenericSource::AddDiscoveredSubtitleTracks() {
+  const size_t count = demuxer_->GetTrackCount();
+  const auto previous = sources_.size();
+  for (; next_demuxer_track_ < count; ++next_demuxer_track_) {
+    std::shared_ptr<MediaMeta> format;
+    if (demuxer_->GetTrackFormat(format, next_demuxer_track_) != OK ||
+        !format || format->stream_type() != MediaType::SUBTITLE) {
+      continue;
+    }
+    if (auto track = demuxer_->GetTrack(next_demuxer_track_)) {
+      sources_.push_back(std::move(track));
+    }
+  }
+  if (sources_.size() != previous) {
+    if (auto target = notify()) {
+      target->OnSubtitleTracksChanged();
+    }
+  }
 }
 
 void GenericSource::ReadQueuedSubtitles(int64_t horizon_us, int64_t seek_us) {
