@@ -9,12 +9,37 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from threading import Thread
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 APP = "io.github.yoofa.avpdemo"
 INSTRUMENTATION = f"{APP}.playbacktest/.PlaybackTest"
+
+
+def fix_reversed_dtvcc(data):
+    signature = b"\xb5\x00\x31GA94\x03"
+    data = bytearray(data)
+    pos = data.find(signature)
+    starts = continuations = 0
+    # The fixture stores DTVCC start and data flags the wrong way around.
+    # Its complete DTVCC triplets fit in one TS packet.
+    while pos >= 0:
+        flags = pos + len(signature)
+        if data[flags] & 0x40:
+            for k in range(data[flags] & 31):
+                header = flags + 2 + 3 * k
+                if header // 188 != flags // 188:
+                    break
+                if data[header] == 0xfe:
+                    starts += 1
+                    data[header] = 0xff
+                elif data[header] == 0xff:
+                    continuations += 1
+                    data[header] = 0xfe
+        pos = data.find(signature, flags)
+    return data, starts, continuations
 
 
 def prepare_cea_fixture(source, target, repair_dtvcc):
@@ -27,30 +52,11 @@ def prepare_cea_fixture(source, target, repair_dtvcc):
                 .replace(",mp4a.40.2", ""),
             encoding="utf-8",
         )
-    signature = b"\xb5\x00\x31GA94\x03"
     for segment in source.glob("*.ts"):
         if not repair_dtvcc:
             ffmpeg("-i", segment, "-map", "0:v:0", "-c", "copy", target / segment.name)
             continue
-        data = bytearray(segment.read_bytes())
-        pos = data.find(signature)
-        starts = continuations = 0
-        # The fixture stores DTVCC start and data flags the wrong way around.
-        # Its complete DTVCC triplets fit in one TS packet.
-        while pos >= 0:
-            flags = pos + len(signature)
-            if data[flags] & 0x40:
-                for k in range(data[flags] & 31):
-                    header = flags + 2 + 3 * k
-                    if header // 188 != flags // 188:
-                        break
-                    if data[header] == 0xfe:
-                        starts += 1
-                        data[header] = 0xff
-                    elif data[header] == 0xff:
-                        continuations += 1
-                        data[header] = 0xfe
-            pos = data.find(signature, flags)
+        data, starts, continuations = fix_reversed_dtvcc(segment.read_bytes())
         if starts != 6 or continuations != 37:
             raise ValueError(f"{segment}: unexpected DTVCC fixture layout")
         with tempfile.NamedTemporaryFile(suffix=".ts") as corrected:
@@ -58,6 +64,82 @@ def prepare_cea_fixture(source, target, repair_dtvcc):
             corrected.flush()
             ffmpeg("-i", corrected.name, "-map", "0:v:0", "-c", "copy",
                    target / segment.name)
+
+
+def carry_cea_across_segments(source, target):
+    """Leave CC1 visible at the end of segment 0 and remove it from segment 1."""
+    target.mkdir()
+    signature = b"\xb5\x00\x31GA94\x03"
+    for path in source.iterdir():
+        output = target / path.name
+        if path.name not in ("seg_000.ts", "seg_001.ts"):
+            output.symlink_to(path)
+            continue
+        data = bytearray(path.read_bytes())
+        pos = data.find(signature)
+        changes = 0
+        while pos >= 0:
+            flags = pos + len(signature)
+            if (flags + 4) // 188 == flags // 188 and data[flags] & 31:
+                header, first, second = data[flags + 2:flags + 5]
+                if header == 0xfc and (first, second) != (0x80, 0x80):
+                    if path.name == "seg_001.ts" or (first, second) == (0x94, 0x2c):
+                        data[flags + 3:flags + 5] = b"\x80\x80"
+                        changes += 1
+            pos = data.find(signature, flags)
+        if changes == 0:
+            raise ValueError(f"{path}: no CC1 changes for the preroll fixture")
+        output.write_bytes(data)
+
+
+def fragment_cea_fixture(source, target):
+    target.mkdir()
+    segments = target / "segments.txt"
+    segments.write_text(
+        "".join(f"file '{path}'\n" for path in sorted(source.glob("seg_*.ts"))),
+        encoding="utf-8",
+    )
+    ffmpeg("-f", "concat", "-safe", "0", "-i", segments, "-map", "0:v:0",
+           "-c", "copy", "-f", "hls", "-hls_time", "6", "-hls_playlist_type",
+           "vod", "-hls_segment_type", "fmp4", target / "video.m3u8")
+    (target / "master.m3u8").write_bytes((source / "master.m3u8").read_bytes())
+
+
+def remove_matroska_cue_offsets(source, target):
+    """Replace CueRelativePosition elements with same-size EBML Void elements."""
+    data = bytearray(source.read_bytes())
+
+    def elements(start, end):
+        while start < end:
+            offset = start
+            first = data[start]
+            if not first:
+                raise ValueError("Invalid EBML element ID")
+            id_width = 9 - first.bit_length()
+            kind = int.from_bytes(data[start:start + id_width], "big")
+            start += id_width
+            first = data[start]
+            if not first:
+                raise ValueError("Invalid EBML element length")
+            size_width = 9 - first.bit_length()
+            length_mask = (1 << (size_width * 7)) - 1
+            size = int.from_bytes(data[start:start + size_width], "big") & length_mask
+            start += size_width
+            limit = end if size == length_mask else start + size
+            if limit > end:
+                raise ValueError("EBML element extends outside its parent")
+            yield kind, offset, start, limit
+            start = limit
+
+    def visit(start, end):
+        for kind, offset, payload, limit in elements(start, end):
+            if kind in (0x18538067, 0x1C53BB6B, 0xBB, 0xB7):
+                visit(payload, limit)
+            elif kind == 0xF0:
+                data[offset] = 0xEC
+
+    visit(0, len(data))
+    target.write_bytes(data)
 
 
 def run(*args, **kwargs):
@@ -157,6 +239,8 @@ def run_host(args, fixtures):
         cea_source = args.subtitle_fixtures.resolve() / "hls" / "closed_caption"
         prepare_cea_fixture(cea_source, fixtures / "closed-caption-608", False)
         prepare_cea_fixture(cea_source, fixtures / "closed-caption-708", True)
+        fragment_cea_fixture(fixtures / "closed-caption-708", fixtures / "closed-caption-708-fmp4")
+        carry_cea_across_segments(fixtures / "closed-caption-608", fixtures / "closed-caption-preroll")
         live = fixtures / "webvtt-live"
         live.mkdir()
         (live / "master.m3u8").write_text(
@@ -193,7 +277,38 @@ def run_host(args, fixtures):
             "00:00:09.280 --> 00:00:13.680\nLive cue #02\n",
             encoding="utf-8",
         )
-    handler = partial(SimpleHTTPRequestHandler, directory=fixtures)
+        rolling = fixtures / "webvtt-rolling"
+        rolling.mkdir()
+        (rolling / "master.m3u8").write_bytes((live / "master.m3u8").read_bytes())
+        for name, sequence, extension, prefix in (
+            ("video", 101, "ts", "seg"),
+            ("subs", 40, "vtt", "en"),
+        ):
+            for step in (0, 1):
+                segments = "".join(
+                    f"#EXTINF:6.000,\n../hls-subtitles/webvtt/{prefix}_{index:03d}.{extension}\n"
+                    for index in range(step, step + 1 + step)
+                )
+                (rolling / f"{name}-{step}.m3u8").write_text(
+                    "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:6\n"
+                    f"#EXT-X-MEDIA-SEQUENCE:{sequence + step}\n{segments}",
+                    encoding="utf-8",
+                )
+
+    rolling_started = None
+
+    class FixtureHandler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            nonlocal rolling_started
+            if self.path in ("/webvtt-rolling/video.m3u8", "/webvtt-rolling/subs.m3u8"):
+                now = time.monotonic()
+                if rolling_started is None:
+                    rolling_started = now
+                step = int(now - rolling_started >= 2.8)
+                self.path = self.path.replace(".m3u8", f"-{step}.m3u8")
+            super().do_GET()
+
+    handler = partial(FixtureHandler, directory=fixtures)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -209,7 +324,7 @@ def run_host(args, fixtures):
                 run(binary, "--gtest_filter=*HlsPlaysAcrossSegments*", env=env, timeout=60)
             if args.subtitle_fixtures:
                 for rendition in ("hls-subtitles/webvtt", "hls-subtitles/imsc1",
-                                  "webvtt-live"):
+                                  "webvtt-live", "webvtt-rolling"):
                     print(f"\n=== HLS subtitles ({rendition}) ===", flush=True)
                     env["AVP_TEST_HLS_SUBTITLE_URL"] = (
                         f"http://127.0.0.1:{server.server_port}/"
@@ -217,7 +332,8 @@ def run_host(args, fixtures):
                     )
                     run(binary, "--gtest_filter=*HlsSubtitleRendition*",
                         env=env, timeout=60)
-                for path in ("closed-caption-608", "closed-caption-708"):
+                for path in ("closed-caption-608", "closed-caption-708",
+                             "closed-caption-708-fmp4", "closed-caption-preroll"):
                     env["AVP_TEST_HLS_CAPTIONS_URL"] = (
                         f"http://127.0.0.1:{server.server_port}/{path}/master.m3u8"
                     )
@@ -229,11 +345,32 @@ def run_host(args, fixtures):
 
     if args.subtitle_fixtures:
         root = args.subtitle_fixtures.resolve()
+        for name in ("avi/xsub.avi", "mpegps/dvd_subtitle.vob"):
+            case = env | {"AVP_TEST_LEGACY_SUBTITLE": str(root / name)}
+            run(binary, "--gtest_filter=*LegacySubtitleDemuxTest*", env=case, timeout=30)
+        for name in ("dvb_subtitle", "dvb_teletext", "cea608", "cea708"):
+            sample = root / "mpegts" / f"{name}.ts"
+            if name == "cea708":
+                corrected, starts, continuations = fix_reversed_dtvcc(sample.read_bytes())
+                if starts == 0 or continuations == 0:
+                    raise ValueError("Unexpected CEA-708 TS fixture layout")
+                sample = fixtures / sample.name
+                sample.write_bytes(corrected)
+            case = env | {"AVP_TEST_BROADCAST_SUBTITLE": str(sample)}
+            run(binary, "--gtest_filter=*BroadcastSubtitleTracksRender*", env=case, timeout=30)
+        unindexed = fixtures / "pgs-no-cue-positions.mkv"
+        remove_matroska_cue_offsets(root / "mkv" / "pgs.mkv", unindexed)
+        case = env | {
+            "AVP_TEST_BITMAP_VIDEO": str(unindexed),
+            "AVP_TEST_BITMAP_MODE": "pgs",
+        }
+        run(binary, "--gtest_filter=*LocalBitmapSubtitleFixture*", env=case, timeout=30)
         sidecar_video = fixtures / "subtitle-preview.mp4"
         ffmpeg("-i", seek_mp4, "-c:v", "libx264", "-threads:v", "1",
                "-g", "1", sidecar_video)
         examples = (
             ("mkv/ass_fonts.mkv", None, "ass"),
+            ("mkv/pgs.mkv", None, "pgs"),
             ("mkv/vobsub.mkv", None, "vobsub"),
             (None, "external/ass/advanced_styles.ass", "ass"),
             (None, "external/ass/basic.ass", "basic-ass"),

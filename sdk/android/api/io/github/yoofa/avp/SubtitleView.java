@@ -64,7 +64,7 @@ public final class SubtitleView extends View implements SubtitleOutput {
                     cue.text == null
                             ? null
                             : StaticLayout.Builder.obtain(
-                                            cue.text, 0, cue.text.length(), paint, width)
+                                            cue.styledText, 0, cue.text.length(), paint, width)
                                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
                                     .setIncludePad(false)
                                     .build());

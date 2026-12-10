@@ -341,6 +341,11 @@ status_t GenericSource::OnSelectTrack(size_t track_index,
           meta->codec() != media::CodecId::AVE_CODEC_ID_ASS &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_SSA &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_XSUB &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_DVB_SUBTITLE &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_DVB_TELETEXT &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_EIA_608 &&
+          meta->codec() != media::CodecId::AVE_CODEC_ID_EIA_708 &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_WEBVTT &&
           meta->codec() != media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE) {
         return INVALID_OPERATION;

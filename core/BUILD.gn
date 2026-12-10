@@ -256,12 +256,14 @@ executable("player_integration_unittests") {
   sources = [ "avplayer_integration_unittest.cc" ]
   deps = [
     ":avplayer_builder",
+    "//base/data_source:file_source",
+    "//media/modules/demuxer:internal_demuxer_factory",
+    "//media/subtitle",
     "//test:test_main",
     "//test:test_support",
   ]
   if (enable_ffmpeg) {
     deps += [
-      "//base/data_source:file_source",
       "//media/modules/demuxer/ffmpeg:ffmpeg_demuxer_factory",
     ]
     defines = [ "AVE_TEST_FFMPEG_DEMUXER" ]

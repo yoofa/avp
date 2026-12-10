@@ -121,14 +121,17 @@ class HttpLiveSource : public ContentSource {
   status_t LoadNextSegmentLocked(StreamState& stream);
   status_t LoadSegmentLocked(StreamState& stream,
                              const http_live::MediaPlaylistSegment& segment,
-                             int64_t segment_start_time_us);
+                             int64_t segment_start_time_us,
+                             bool captions_only = false);
   status_t LoadTsSegmentLocked(const std::shared_ptr<DataSource>& data_source,
                                int64_t segment_start_time_us,
-                               bool update_subtitle_anchor);
+                               bool update_subtitle_anchor,
+                               bool captions_only);
   status_t LoadFragmentedSegmentLocked(
       StreamState& stream,
       const http_live::MediaPlaylistSegment& segment,
-      int64_t segment_start_time_us);
+      int64_t segment_start_time_us,
+      bool captions_only);
   status_t FetchUrlLocked(const std::string& url, std::vector<uint8_t>& data);
   status_t FetchUrlRangeLocked(const std::string& url,
                                off64_t offset,
@@ -178,6 +181,7 @@ class HttpLiveSource : public ContentSource {
   std::unique_ptr<SubtitleLoader> subtitle_loader_;
   std::deque<std::shared_ptr<media::MediaFrame>> caption_history_;
   bool has_caption_tracks_ = false;
+  bool caption_preroll_pending_ = false;
 
   int64_t duration_us_ = -1;
   bool prepared_ = false;

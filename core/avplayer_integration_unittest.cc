@@ -9,12 +9,16 @@
 #include "media/foundation/media_meta.h"
 #include "test/gtest.h"
 
+#include "base/data_source/file_source.h"
+#include "media/modules/demuxer/internal_demuxer_factory.h"
+#include "media/subtitle/vobsub.h"
+#include "media/subtitle/xsub.h"
+
 #if defined(AVE_LINUX) && !defined(AVE_ANDROID)
 #include "base/net/http/curl_http_provider.h"
 #endif
 
 #if defined(AVE_TEST_FFMPEG_DEMUXER)
-#include "base/data_source/file_source.h"
 #include "media/modules/demuxer/ffmpeg/ffmpeg_demuxer_factory.h"
 #endif
 
@@ -211,6 +215,102 @@ TEST_F(RealPlayerIntegrationTest, SelectsPreferredDefaultOrForcedSubtitle) {
   ADD_FAILURE() << "No subtitle auto-selected for " << policy;
 }
 
+TEST(LegacySubtitleDemuxTest, NativeAviAndProgramStreamDecodeBitmapPackets) {
+  const char* path = std::getenv("AVP_TEST_LEGACY_SUBTITLE");
+  if (!path) {
+    GTEST_SKIP();
+  }
+  auto demuxer = media::InternalDemuxerFactory().CreateDemuxer(
+      std::make_shared<base::FileSource>(path));
+  ASSERT_TRUE(demuxer);
+  ASSERT_EQ(demuxer->GetTrackCount(), 3U);
+  auto track = demuxer->GetTrack(2);
+  ASSERT_TRUE(track);
+  ASSERT_EQ(track->Start(nullptr), OK);
+  std::shared_ptr<media::MediaFrame> frame;
+  ASSERT_EQ(track->Read(frame, nullptr), OK);
+  ASSERT_TRUE(frame);
+  const auto payload = std::span(frame->data(), frame->size());
+  const auto pts = frame->meta()->pts().us_or(-1);
+  ASSERT_GE(pts, 0);
+  if (track->GetFormat()->codec() == media::CodecId::AVE_CODEC_ID_XSUB) {
+    const auto times = media::XsubTimes(payload);
+    ASSERT_TRUE(times);
+    EXPECT_EQ(times->first, pts);
+    media::SubtitleTimeline timeline;
+    ASSERT_TRUE(media::AddXsub(timeline, payload, false, 720, 480));
+    EXPECT_EQ(timeline.At(pts).cues.size(), 1U);
+    EXPECT_TRUE(timeline.At(times->second).cues.empty());
+    media::MediaSource::ReadOptions seek;
+    seek.SetSeekTo(6'900'000,
+                   media::MediaSource::ReadOptions::SEEK_PREVIOUS_SYNC);
+    ASSERT_EQ(track->Read(frame, &seek), OK);
+    ASSERT_TRUE(frame);
+    EXPECT_GT(frame->meta()->pts().us_or(0), pts);
+  } else {
+    ASSERT_EQ(track->GetFormat()->codec(),
+              media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE);
+    auto decoder = media::VobSub::Open({});
+    ASSERT_TRUE(decoder);
+    ASSERT_TRUE(decoder->AddPacket(payload, pts, 0));
+    EXPECT_EQ(decoder->At(pts + 500'000).cues.size(), 1U);
+  }
+  EXPECT_EQ(track->Stop(), OK);
+}
+
+TEST_F(RealPlayerIntegrationTest, BroadcastSubtitleTracksRender) {
+  const char* path = std::getenv("AVP_TEST_BROADCAST_SUBTITLE");
+  if (!path) {
+    GTEST_SKIP();
+  }
+  const std::string_view fixture(path);
+  const bool bitmap = fixture.find("dvb_subtitle") != fixture.npos;
+  class Output final : public SubtitleOutput {
+   public:
+    void OnCues(std::shared_ptr<const SubtitleCueGroup> group) override {
+      for (const auto& cue : group->cues) {
+        if (const auto* image =
+                std::get_if<media::SubtitleBitmap>(&cue->content)) {
+          for (size_t i = 3; i < image->pixels.size(); i += 4) {
+            if (image->pixels[i] != 0) {
+              visible = 2;
+              return;
+            }
+          }
+        } else if (const auto* text = std::get_if<std::string>(&cue->content)) {
+          if (!text->empty()) {
+            visible = 1;
+            return;
+          }
+        }
+      }
+      visible = 0;
+    }
+    std::atomic<int> visible{0};
+  };
+  auto output = std::make_shared<Output>();
+  player = Player::Builder().build();
+  ASSERT_EQ(player->Init(), OK);
+  player->SetListener(events);
+  player->SetSubtitleOutput(output);
+  player->SetVideoRender(std::make_shared<VideoCounter>());
+  player->SetDataSource(path, {});
+  player->Prepare();
+  ASSERT_TRUE(Wait([&] { return events->prepared == 1; }));
+  ASSERT_EQ(player->GetTrackCount(), 3U);
+  bool selected = false;
+  const auto track = player->GetTrackInfo(2, &selected);
+  ASSERT_TRUE(track && selected);
+  if (fixture.find("teletext") != fixture.npos) {
+    EXPECT_EQ(track->track_info()->description.id, 888U);
+  }
+  player->Start();
+  ASSERT_TRUE(Wait([&] { return output->visible == (bitmap ? 2 : 1); }))
+      << events->error;
+  ASSERT_EQ(player->SelectTrack(2, false), OK);
+  EXPECT_EQ(output->visible, 0);
+}
+
 TEST_F(RealPlayerIntegrationTest, LocalBitmapSubtitleFixture) {
   const char* video = std::getenv("AVP_TEST_BITMAP_VIDEO");
   const char* sidecar = std::getenv("AVP_TEST_BITMAP_SIDECAR");
@@ -307,7 +407,7 @@ TEST_F(RealPlayerIntegrationTest, LocalBitmapSubtitleFixture) {
   const bool ass = kind == "ass";
   ASSERT_TRUE(seek(1800, true));
   const auto first = output->pixels.load();
-  ASSERT_TRUE(seek(ass ? 3800 : 5100, false));
+  ASSERT_TRUE(seek(ass ? 3800 : kind == "pgs" ? 4400 : 5100, false));
   ASSERT_TRUE(seek(ass ? 4500 : 6900, true));
   const auto second = output->pixels.load();
   EXPECT_NE(second, first);
@@ -542,7 +642,7 @@ TEST_F(RealPlayerIntegrationTest, HlsInBandCaptionsSwitchAndSeek) {
   if (!url) {
     GTEST_SKIP();
   }
-  const bool digital = std::string_view(url).find("/closed-caption-708/") !=
+  const bool digital = std::string_view(url).find("/closed-caption-708") !=
                        std::string_view::npos;
   class Output final : public SubtitleOutput {
    public:
@@ -592,6 +692,18 @@ TEST_F(RealPlayerIntegrationTest, HlsInBandCaptionsSwitchAndSeek) {
   ASSERT_TRUE(Wait([&] { return output->visible == 6081; }));
   player->Pause();
   ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
+  if (std::string_view(url).find("/closed-caption-preroll/") !=
+      std::string_view::npos) {
+    ASSERT_EQ(player->SeekTo(6500), OK);
+    ASSERT_TRUE(Wait([&] { return events->seek == 1; }));
+    player->Start();
+    ASSERT_TRUE(Wait([&] {
+      int position = 0;
+      return player->GetCurrentPosition(&position) == OK && position >= 6300 &&
+             output->visible == 6081;
+    }));
+    return;
+  }
   if (digital) {
     ASSERT_EQ(player->SelectTrack(2, true), OK);
     ASSERT_TRUE(Wait([&] { return output->visible == 7081; }));
@@ -619,6 +731,8 @@ TEST_F(RealPlayerIntegrationTest, HlsSubtitleRenditionSwitchAndSeek) {
   if (!url) {
     GTEST_SKIP();
   }
+  const bool rolling =
+      std::string_view(url).find("/webvtt-rolling/") != std::string_view::npos;
   const bool live =
       std::string_view(url).find("/webvtt-live/") != std::string_view::npos;
   const bool webvtt =
@@ -669,6 +783,13 @@ TEST_F(RealPlayerIntegrationTest, HlsSubtitleRenditionSwitchAndSeek) {
     return;
   }
   ASSERT_TRUE(Wait([&] { return output->visible == 1; })) << events->error;
+  if (rolling) {
+    ASSERT_TRUE(Wait([&] { return output->visible == 5; })) << events->error;
+    EXPECT_GE(output->visible_position_us, 6'700'000);
+    EXPECT_LT(output->visible_position_us, 8'000'000);
+    return;
+  }
+
   player->Pause();
   ASSERT_TRUE(Wait([&] { return player->GetState() == PlayerState::kPaused; }));
   if (webvtt) {

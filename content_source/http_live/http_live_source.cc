@@ -203,6 +203,31 @@ status_t FetchBytes(const std::shared_ptr<HTTPProvider>& provider,
   return OK;
 }
 
+media::CodecId CaptionVideoCodec(const media::MediaMeta& format) {
+  if (format.mime() == media::MEDIA_MIMETYPE_VIDEO_AVC) {
+    return media::CodecId::AVE_CODEC_ID_H264;
+  }
+  if (format.mime() == media::MEDIA_MIMETYPE_VIDEO_HEVC) {
+    return media::CodecId::AVE_CODEC_ID_HEVC;
+  }
+  return media::CodecId::AVE_CODEC_ID_NONE;
+}
+
+std::shared_ptr<media::MediaFrame> ReadCaptionPacket(
+    const media::MediaFrame& video,
+    media::CodecId codec,
+    size_t nal_length_size) {
+  auto bytes = media::ExtractCeaCaptions({video.data(), video.size()}, codec,
+                                         nal_length_size);
+  if (bytes.empty()) {
+    return {};
+  }
+  auto packet = media::MediaFrame::CreateSharedAsCopy(
+      bytes.data(), bytes.size(), MediaType::SUBTITLE);
+  packet->meta()->SetPts(video.meta()->pts());
+  return packet;
+}
+
 std::shared_ptr<media::MediaMeta> CloneMeta(
     const std::shared_ptr<media::MediaMeta>& meta) {
   return meta ? std::make_shared<media::MediaMeta>(*meta) : nullptr;
@@ -989,6 +1014,8 @@ status_t HttpLiveSource::SeekTo(int64_t seek_time_us, SeekMode mode) {
     }
 
     caption_history_.clear();
+    caption_preroll_pending_ =
+        selected_subtitle_ && subtitle_tracks_[*selected_subtitle_].uri.empty();
     ResetSubtitleQueueLocked(seek_time_us);
     end_of_stream_ = false;
     dequeue_eos_.store(false, std::memory_order_release);
@@ -1139,6 +1166,7 @@ status_t HttpLiveSource::PrepareLocked() {
   subtitle_tracks_.clear();
   caption_history_.clear();
   has_caption_tracks_ = false;
+  caption_preroll_pending_ = false;
   subtitle_anchors_.clear();
   program_date_origin_us_.reset();
 
@@ -1230,10 +1258,7 @@ status_t HttpLiveSource::RefreshPlaylistLocked(bool initial) {
         }
       }
     }
-    const bool annex_b =
-        !primary_stream_.playlist.segments.empty() &&
-        primary_stream_.playlist.segments.front().init_segment.uri.empty();
-    if (annex_b && !variant->captions_group_id.empty() &&
+    if (!variant->captions_group_id.empty() &&
         variant->captions_group_id != "NONE") {
       for (const auto& rendition : parsed.caption_renditions) {
         if (rendition.group_id != variant->captions_group_id) {
@@ -1392,6 +1417,17 @@ status_t HttpLiveSource::LoadNextSegmentLocked(StreamState& stream) {
   stream.next_segment_sequence = segment.sequence + 1;
   stream.next_segment_start_time_us += segment.duration_us;
 
+  if (&stream == &primary_stream_ &&
+      std::exchange(caption_preroll_pending_, false) && index > 0 &&
+      !segment.discontinuity) {
+    const auto& previous = stream.playlist.segments[index - 1];
+    if (!previous.gap && previous.duration_us <= 30'000'000) {
+      (void)LoadSegmentLocked(stream, previous,
+                              next_segment_start_time_us - previous.duration_us,
+                              true);
+    }
+  }
+
   status_t err = LoadSegmentLocked(stream, segment, next_segment_start_time_us);
   if (err != OK) {
     stream.next_segment_sequence = next_segment_sequence;
@@ -1411,9 +1447,17 @@ status_t HttpLiveSource::LoadNextSegmentLocked(StreamState& stream) {
 status_t HttpLiveSource::LoadSegmentLocked(
     StreamState& stream,
     const http_live::MediaPlaylistSegment& segment,
-    int64_t segment_start_time_us) {
+    int64_t segment_start_time_us,
+    bool captions_only) {
+  if (!captions_only && &stream == &primary_stream_ && has_caption_tracks_ &&
+      segment.discontinuity) {
+    auto marker = media::MediaFrame::CreateShared(0, MediaType::SUBTITLE);
+    marker->meta()->SetPts(base::Timestamp::Micros(segment_start_time_us));
+    QueueCaptionsLocked({std::move(marker)});
+  }
   if (!segment.init_segment.uri.empty()) {
-    return LoadFragmentedSegmentLocked(stream, segment, segment_start_time_us);
+    return LoadFragmentedSegmentLocked(stream, segment, segment_start_time_us,
+                                       captions_only);
   }
 
   std::vector<uint8_t> bytes;
@@ -1427,20 +1471,16 @@ status_t HttpLiveSource::LoadSegmentLocked(
     return err;
   }
 
-  if (&stream == &primary_stream_ && has_caption_tracks_ &&
-      segment.discontinuity) {
-    auto marker = media::MediaFrame::CreateShared(0, MediaType::SUBTITLE);
-    marker->meta()->SetPts(base::Timestamp::Micros(segment_start_time_us));
-    QueueCaptionsLocked({std::move(marker)});
-  }
   auto data_source =
       std::make_shared<MemoryDataSource>(segment.uri, std::move(bytes));
   err = LoadTsSegmentLocked(
       data_source, segment_start_time_us,
-      &stream == &primary_stream_ && !subtitle_tracks_.empty() &&
+      !captions_only && &stream == &primary_stream_ &&
+          !subtitle_tracks_.empty() &&
           (subtitle_anchors_.empty() || segment.discontinuity ||
-           !stream.subtitle_anchor_set));
-  if (err == OK) {
+           !stream.subtitle_anchor_set),
+      captions_only);
+  if (err == OK && !captions_only) {
     stream.subtitle_anchor_set = true;
   }
   return err;
@@ -1449,7 +1489,8 @@ status_t HttpLiveSource::LoadSegmentLocked(
 status_t HttpLiveSource::LoadFragmentedSegmentLocked(
     StreamState& stream,
     const http_live::MediaPlaylistSegment& segment,
-    int64_t segment_start_time_us) {
+    int64_t segment_start_time_us,
+    bool captions_only) {
   const auto& init = segment.init_segment;
   if (stream.init_segment != init) {
     std::vector<uint8_t> bytes;
@@ -1531,8 +1572,13 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
 
   // Keep a common timestamp offset for the rendition until its timeline
   // changes, preserving the original A/V offset and decode order.
-  if (segment.discontinuity || !stream.fragment_timestamp_offset_us) {
-    stream.fragment_timestamp_offset_us = segment_start_time_us - first_dts_us;
+  const auto offset =
+      segment.discontinuity || !stream.fragment_timestamp_offset_us
+          ? segment_start_time_us - first_dts_us
+          : *stream.fragment_timestamp_offset_us;
+  if (!captions_only &&
+      (segment.discontinuity || !stream.fragment_timestamp_offset_us)) {
+    stream.fragment_timestamp_offset_us = offset;
     if (&stream == &primary_stream_ && !subtitle_tracks_.empty()) {
       subtitle_anchors_[segment_start_time_us] = {
           .transport_us = first_dts_us,
@@ -1541,32 +1587,76 @@ status_t HttpLiveSource::LoadFragmentedSegmentLocked(
       };
     }
   }
-  const int64_t offset = *stream.fragment_timestamp_offset_us;
+  std::vector<std::shared_ptr<media::MediaFrame>> captions;
   for (auto& track : segment_tracks) {
     const MediaType type = track.format->stream_type();
-    err = EnsureTrackStateLocked(type, track.format);
-    if (err != OK) {
-      return err;
+    std::shared_ptr<PacketSource> packets;
+    if (!captions_only) {
+      err = EnsureTrackStateLocked(type, track.format);
+      if (err != OK) {
+        return err;
+      }
+      packets = FindTrackLocked(type)->packet_source;
     }
-    auto& packets = FindTrackLocked(type)->packet_source;
+    const auto codec = has_caption_tracks_ ? CaptionVideoCodec(*track.format)
+                                           : media::CodecId::AVE_CODEC_ID_NONE;
+    size_t length_size = 0;
+    if (codec != media::CodecId::AVE_CODEC_ID_NONE) {
+      const auto config = track.format->private_data();
+      const size_t index = codec == media::CodecId::AVE_CODEC_ID_HEVC ? 21 : 4;
+      if (config && config->size() > index && config->data()[0] == 1) {
+        length_size = (config->data()[index] & 3) + 1U;
+      }
+    }
     for (auto& frame : track.frames) {
       auto* meta = frame->meta();
       meta->SetDts(base::Timestamp::Micros(meta->dts().us() + offset));
       meta->SetPts(base::Timestamp::Micros(meta->pts().us() + offset));
-      packets->QueueAccessunit(std::move(frame));
+      if (length_size > 0) {
+        if (auto caption = ReadCaptionPacket(*frame, codec, length_size)) {
+          captions.push_back(std::move(caption));
+        }
+      }
+      if (packets) {
+        packets->QueueAccessunit(std::move(frame));
+      }
     }
   }
+  QueueCaptionsLocked(std::move(captions));
   return OK;
 }
 
 status_t HttpLiveSource::LoadTsSegmentLocked(
     const std::shared_ptr<DataSource>& data_source,
     int64_t segment_start_time_us,
-    bool update_subtitle_anchor) {
+    bool update_subtitle_anchor,
+    bool captions_only) {
   TsSegmentExtractor extractor(data_source);
   status_t err = extractor.Parse();
   if (err != OK) {
     return err;
+  }
+
+  if (captions_only) {
+    auto source = extractor.GetSource(MediaType::VIDEO);
+    if (!source || !source->GetFormat()) {
+      return OK;
+    }
+    const auto codec = CaptionVideoCodec(*source->GetFormat());
+    std::vector<std::shared_ptr<media::MediaFrame>> captions;
+    std::shared_ptr<media::MediaFrame> frame;
+    while (source->DequeueAccessUnit(frame) == OK && frame) {
+      auto pts = frame->meta()->pts();
+      if (pts.IsFinite()) {
+        frame->meta()->SetPts(
+            base::Timestamp::Micros(pts.us() + segment_start_time_us));
+        if (auto caption = ReadCaptionPacket(*frame, codec, 0)) {
+          captions.push_back(std::move(caption));
+        }
+      }
+    }
+    QueueCaptionsLocked(std::move(captions));
+    return OK;
   }
 
   if (update_subtitle_anchor) {
@@ -1669,8 +1759,9 @@ status_t HttpLiveSource::QueueTsPacketsLocked(
     return UNKNOWN_ERROR;
   }
 
-  const bool extract = has_caption_tracks_ && media_type == MediaType::VIDEO &&
-                       track->format->mime() == media::MEDIA_MIMETYPE_VIDEO_AVC;
+  const auto codec = has_caption_tracks_ && media_type == MediaType::VIDEO
+                         ? CaptionVideoCodec(*track->format)
+                         : media::CodecId::AVE_CODEC_ID_NONE;
   std::vector<std::shared_ptr<media::MediaFrame>> captions;
   size_t packet_count = 0;
   for (;;) {
@@ -1697,12 +1788,8 @@ status_t HttpLiveSource::QueueTsPacketsLocked(
     }
 
     NormalizeTsFrameTimestampLocked(track, packet, segment_start_time_us);
-    if (extract && packet->data()) {
-      auto bytes = media::ExtractH264Captions({packet->data(), packet->size()});
-      if (!bytes.empty()) {
-        auto caption = media::MediaFrame::CreateSharedAsCopy(
-            bytes.data(), bytes.size(), MediaType::SUBTITLE);
-        caption->meta()->SetPts(packet->meta()->pts());
+    if (codec != media::CodecId::AVE_CODEC_ID_NONE) {
+      if (auto caption = ReadCaptionPacket(*packet, codec, 0)) {
         captions.push_back(std::move(caption));
       }
     }
@@ -1868,7 +1955,8 @@ status_t HttpLiveSource::FinishPrepareLocked() {
   }
   const auto* video = FindTrackLocked(MediaType::VIDEO);
   if (has_caption_tracks_ &&
-      (!video || video->format->mime() != media::MEDIA_MIMETYPE_VIDEO_AVC)) {
+      (!video || CaptionVideoCodec(*video->format) ==
+                     media::CodecId::AVE_CODEC_ID_NONE)) {
     std::erase_if(subtitle_tracks_,
                   [](const auto& track) { return track.uri.empty(); });
     has_caption_tracks_ = false;
@@ -1890,6 +1978,7 @@ void HttpLiveSource::ResetLocked() {
   subtitle_tracks_.clear();
   caption_history_.clear();
   has_caption_tracks_ = false;
+  caption_preroll_pending_ = false;
   subtitle_anchors_.clear();
   program_date_origin_us_.reset();
   ResetSubtitleQueueLocked(0);

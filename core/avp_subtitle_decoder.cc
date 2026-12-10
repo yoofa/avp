@@ -1,5 +1,7 @@
 #include "avp_subtitle_decoder.h"
 
+#include "media/subtitle/xsub.h"
+
 #include <strings.h>
 #include <algorithm>
 #include <cmath>
@@ -247,6 +249,12 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
       changed |= track.cea->AddPacket(
           start, frame->size() ? std::span(frame->data(), frame->size())
                                : std::span<uint8_t>());
+
+    } else if (track.dvb && frame->data() && start >= 0) {
+      changed |= track.dvb->AddPacket(start, {frame->data(), frame->size()});
+    } else if (track.teletext && frame->data() && start >= 0) {
+      changed |=
+          track.teletext->AddPacket(start, {frame->data(), frame->size()});
     } else if (track.pgs && frame->data()) {
       changed |= track.pgs->AddPacket(start, {frame->data(), frame->size()});
     } else if (track.vobsub && frame->data()) {
@@ -256,6 +264,16 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
       changed |= track.ass->AddPacket(
           {reinterpret_cast<const char*>(frame->data()), frame->size()}, start,
           duration);
+    } else if (track.timeline && frame->data() &&
+               frame->meta()->codec() == media::CodecId::AVE_CODEC_ID_XSUB) {
+      const auto video = play.source->GetTrackInfo(MediaType::VIDEO);
+      const auto format = play.source->GetTrackInfo(MediaType::SUBTITLE);
+      if (video && format && format->track_info()) {
+        changed |= media::AddXsub(
+            *track.timeline, {frame->data(), frame->size()},
+            format->track_info()->description.codec_tag == "DXSA",
+            video->width(), video->height());
+      }
     } else if (track.timeline && start >= 0 && duration > 0 &&
                start <= INT64_MAX - duration && frame->size() &&
                frame->data()) {
@@ -270,8 +288,8 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
                              document_offset.value_or(0));
           break;
         case media::CodecId::AVE_CODEC_ID_MOV_TEXT:
-          changed |= track.timeline->Add(start, start + duration,
-                                         media::Tx3gText(payload));
+          changed |=
+              media::AddTx3g(*track.timeline, payload, start, start + duration);
           break;
         case media::CodecId::AVE_CODEC_ID_WEBVTT:
           if (document_offset) {
@@ -279,17 +297,18 @@ void AVPSubtitleDecoder::ReadEmbeddedSubtitles() {
                 media::AddWebVtt(*track.timeline, payload, *document_offset);
           } else if (boxed_webvtt()) {
             for (const auto& cue : media::Mp4WebVttCues(payload)) {
-              changed |= track.timeline->Add(
-                  start, start + duration, media::WebVttPlainText(cue.payload),
-                  cue.layout);
+              changed |=
+                  media::AddSubtitleMarkup(*track.timeline, cue.payload, start,
+                                           start + duration, cue.layout, true);
             }
           } else {
-            changed |= track.timeline->Add(start, start + duration,
-                                           media::WebVttPlainText(payload));
+            changed |= media::AddSubtitleMarkup(*track.timeline, payload, start,
+                                                start + duration, {}, true);
           }
           break;
         default:
-          changed |= track.timeline->Add(start, start + duration, payload);
+          changed |= media::AddSubtitleMarkup(*track.timeline, payload, start,
+                                              start + duration, {}, false);
           break;
       }
     }
@@ -401,9 +420,15 @@ void AVPSubtitleDecoder::UpdateSubtitles(bool force) {
   const auto position = std::max<int64_t>(0, play.position_us);
   const int64_t time = position - subtitle_delay_us_;
   const auto track = subtitle_tracks_.find(selected_subtitle_);
-  if (track != subtitle_tracks_.end() && track->second.cea && !play.seeking &&
+  if (track != subtitle_tracks_.end() && !play.seeking &&
       play.state != State::kPlaybackCompleted && !play.clearing) {
-    snapshot = track->second.cea->At(time);
+    if (track->second.cea) {
+      snapshot = track->second.cea->At(time);
+    } else if (track->second.dvb) {
+      snapshot = track->second.dvb->At(time);
+    } else if (track->second.teletext) {
+      snapshot = track->second.teletext->At(time);
+    }
   }
   if (track != subtitle_tracks_.end() && track->second.timeline &&
       !play.seeking && play.state != State::kPlaybackCompleted &&
@@ -679,6 +704,9 @@ bool AVPSubtitleDecoder::SupportsEmbedded(media::CodecId codec) {
     case media::CodecId::AVE_CODEC_ID_TTML:
     case media::CodecId::AVE_CODEC_ID_ASS:
     case media::CodecId::AVE_CODEC_ID_SSA:
+    case media::CodecId::AVE_CODEC_ID_DVB_SUBTITLE:
+    case media::CodecId::AVE_CODEC_ID_DVB_TELETEXT:
+    case media::CodecId::AVE_CODEC_ID_XSUB:
     case media::CodecId::AVE_CODEC_ID_DVD_SUBTITLE:
     case media::CodecId::AVE_CODEC_ID_HDMV_PGS_SUBTITLE:
       return true;
@@ -783,6 +811,19 @@ status_t AVPSubtitleDecoder::SelectTrack(int32_t id, bool select, bool notify) {
       track.cea = std::make_shared<media::CeaCaption>(
           meta->codec() == media::CodecId::AVE_CODEC_ID_EIA_708,
           static_cast<int>(meta->track_info()->description.id.value_or(1)));
+    }
+    if (meta && meta->codec() == media::CodecId::AVE_CODEC_ID_DVB_SUBTITLE &&
+        !track.dvb) {
+      const auto data = meta->private_data();
+      track.dvb = std::make_shared<media::DvbSubtitle>(
+          data ? std::span<const uint8_t>(data->data(), data->size())
+               : std::span<const uint8_t>());
+    }
+    if (meta && meta->codec() == media::CodecId::AVE_CODEC_ID_DVB_TELETEXT &&
+        !track.teletext) {
+      track.teletext =
+          std::make_shared<media::TeletextSubtitle>(static_cast<unsigned>(
+              meta->track_info()->description.id.value_or(888)));
     }
     if (ass) {
       track.ass = std::move(ass);

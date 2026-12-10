@@ -10,6 +10,7 @@
 #include "media/foundation/message.h"
 #include "media/subtitle/ass_subtitle.h"
 #include "media/subtitle/cea_caption.h"
+#include "media/subtitle/dvb_subtitle.h"
 #include "media/subtitle/pgs.h"
 #include "media/subtitle/vobsub.h"
 
@@ -101,11 +102,15 @@ class AVPSubtitleDecoder {
     std::shared_ptr<media::SubtitleTimeline> timeline;
     std::shared_ptr<media::PgsSource> pgs;
     std::shared_ptr<media::CeaCaption> cea;
+    std::shared_ptr<media::DvbSubtitle> dvb;
+    std::shared_ptr<media::TeletextSubtitle> teletext;
     std::shared_ptr<media::AssSubtitle> ass;
     std::shared_ptr<media::VobSub> vobsub;
     std::shared_ptr<std::atomic<bool>> cancelled;
     int64_t file_size = 0;
-    bool Ready() const { return timeline || pgs || ass || vobsub || cea; }
+    bool Ready() const {
+      return timeline || pgs || ass || vobsub || cea || dvb || teletext;
+    }
   };
   std::atomic<int32_t> next_subtitle_id_{kExternalTrackBase};
   std::map<int32_t, SubtitleTrack> subtitle_tracks_;

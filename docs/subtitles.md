@@ -104,7 +104,9 @@ try (AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
 | MP4 `tx3g` and `wvtt` | Plain cue text using sample timestamps and durations. MP4 `tx3g` supports UTF-8 and BOM-marked UTF-16. Boxed WebVTT carries multiple cues and supports percentage-based cue placement and sizing. The indexed subtitle track can seek independently from audio and video. Text styles and tx3g placement remain pending. |
 | External and Matroska/WebM WebVTT | Plain cue text, timing, and overlapping cues. External WebVTT supports percentage-based `line`, `position`, and `size`, with cue box anchors. Regions, line-number placement, vertical text, inline style, and timed spans remain pending. |
 | HLS subtitle renditions | The selected variant exposes its `EXT-X-MEDIA:TYPE=SUBTITLES` tracks. WebVTT supports `X-TIMESTAMP-MAP`, MPEGTS rollover, and an optional shared header. CMAF/fMP4 `stpp` supports IMSC1 text. The subtitle worker reads only the selected rendition and replaces its packet queue on switch or VOD seek. Live windows can align by `EXT-X-PROGRAM-DATE-TIME` when both playlists provide it. |
-| HLS in-band closed captions | H.264 in MPEG-TS exposes its declared CEA-608 channels and CEA-708 services. Caption commands use video PTS and a bounded packet history to restore the current screen during subtitle-only switches. Supports basic 608 pop-on, paint-on and roll-up, and 708 text windows with positioning, visibility and clearing. |
+| CEA closed captions | HLS exposes declared CEA-608 channels and CEA-708 services from H.264 and HEVC in TS and fMP4. Standalone TS probes for in-band services during track discovery. The decoder supports 608 text and screen commands, 708 positioned windows, basic pen styles and delay/cancel commands. HLS VOD seek can replay captions from the preceding segment before presenting the new position. |
+| DVB and Teletext | MPEG-TS uses PMT descriptors to publish DVB bitmap tracks and Teletext subtitle pages. DVB supports palette-based regions and interlaced pixel objects. Teletext decodes the selected page, including page 888, into text cues. |
+| AVI XSUB and MPEG-PS DVD SPU | Classic AVI with a legacy index, MPEG-4 Part 2 video, MP3 audio and DXSB/DXSA uses the internal demuxer. MPEG-PS reassembles DVD subpictures and frames MPEG-2 video and AC-3. A standalone VOB uses a fallback palette when disc palette metadata is unavailable. These paths can play without FFmpeg on Android devices that provide the required audio and video codecs. |
 | Blu-ray PGS (.sup and Matroska) | Native C++ decoding with or without FFmpeg. Assembles display sets from packets and supports palette alpha, multiple rectangles, source-object cropping and clear events. Matroska seek recovery uses cue positions and replays up to 64 preceding packets per track. Files without suitable cues may recover only at the next self-contained display set. |
 | External transport | Local paths, file://, bounded seekable DataSource, HTTP(S) with a configured HTTP provider and known content length. Android content:// uses the descriptor overload. |
 
@@ -125,23 +127,24 @@ per session). Text parsing has a smaller limit. The PGS backend retains compress
 input and decodes display sets on demand. Supplied video/viewport coordinates
 and ordered bitmap cues also carry the libass output.
 
-## Remaining work
+## Styles and remaining limits
 
-1. Extend Matroska PGS recovery for files without subtitle cue positions and
-   verify seek across split display sets in real-world files.
-2. Add styled SRT, WebVTT and MP4 `tx3g`, and extend TTML/IMSC1 with styling.
-   Reuse text and layout handling across external files, MKV/WebM, and
-   MP4 `wvtt`/`stpp`.
-3. Add DVB and XSUB bitmap backends and DVD subtitles in MPEG-PS. Provide AVI
-   and MPEG-PS readers for builds without FFmpeg and verify playback on Android.
-4. Add DVB and Teletext track discovery and PES handling in MPEG-TS, including
-   Teletext page 888. Extend CEA coverage to standalone MPEG-TS, HEVC and
-   fMP4, plus advanced characters, pen styles, and 708 delay commands.
-5. Verify long-running HLS live renditions and playlists without a shared
-   program-date-time anchor. Recover CEA screens whose state began before the
-   seek segment and is unavailable in the packet history.
-6. Add a DASH source and subtitle AdaptationSet handling, with subtitle reset
-   and global timing across Period boundaries.
+Android renders text spans for bold, italic, underline, foreground and
+background colors. SRT and WebVTT handle inline tags, tx3g handles per-sample
+`styl` runs, and TTML accepts basic inherited and referenced styles.
+WebVTT author CSS, complete TTML styling and timed spans remain pending.
+
+Matroska PGS uses subtitle cues where available and otherwise scans up to
+16 MiB from a preceding cluster in the 30-second preroll window. HLS CEA
+preroll reads at most one preceding segment. Very long-lived caption state
+can require an earlier acquisition point. Standalone MPEG-TS and MPEG-PS
+still use sequential reads and have no indexed seek.
+
+The legacy readers cover the tested AVI and VOB profiles. OpenDML AVI,
+complex DVB graphics and full Teletext national character and layout options
+remain outside that coverage. HLS broadcast subtitle verification still
+needs long-running production streams, and DASH needs a content source and
+subtitle AdaptationSet support.
 
 Use the original `media-test-asserts/subtitle_tests` samples to verify track
 discovery, actual rendering, forward and backward seeks, and clearing. For
@@ -171,13 +174,21 @@ With the optional fixtures, the host suite also checks HLS WebVTT and IMSC1
 default selection, paused WebVTT track switching, turning subtitles off,
 seeking in both directions, and preparing again after stop. A live WebVTT case
 checks a shared header, timestamp rollover, and alignment across different
-playlist sequence numbers and time zones.
+playlist sequence numbers and time zones. A rolling-window case exercises
+playlist refresh without a program-date-time anchor.
 
 The host suite also checks default selection of CC1, paused switching to
 SERVICE1, caption erasure, and seek in both directions. The original
 `hls/closed_caption` fixture contains only one AAC access unit per segment
 and reverses the DTVCC start and data flags. Test copies stream-copy the video
 into video-only TS, and the 708 copy corrects the reversed flags.
+
+The Linux suite also exercises standalone TS with DVB subtitles, Teletext
+888 and CEA-608/708, native AVI and MPEG-PS bitmap packet decoding, and
+Matroska PGS seek after removing subtitle cue offsets. On the Android 12
+tablet, the arm64 Release APK displayed AVI XSUB, VOB DVD SPU and DVB bitmaps
+and Teletext 888 from the original samples. The tablet also displayed
+CC1 from an HEVC/fMP4 HLS rendition and rendered bold, italic and red SRT text.
 
 The Android overlay tests check automatic language selection and read composed
 SurfaceView pixels before and after deselection and reselection while paused.

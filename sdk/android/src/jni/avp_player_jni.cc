@@ -337,8 +337,20 @@ class JavaSubtitleOutput final : public player::SubtitleOutput {
                                 .width = 1,
                                 .height = 1});
       if (const auto* text = std::get_if<std::string>(&cue->content)) {
+        std::vector<int32_t> spans;
+        spans.reserve(cue->styles.size() * 5);
+        for (const auto& style : cue->styles) {
+          const int32_t flags = style.flags | (style.foreground ? 8 : 0) |
+                                (style.background ? 16 : 0);
+          spans.insert(spans.end(),
+                       {static_cast<int32_t>(style.start),
+                        static_cast<int32_t>(style.end), flags,
+                        static_cast<int32_t>(style.foreground.value_or(0)),
+                        static_cast<int32_t>(style.background.value_or(0))});
+        }
         Java_SubtitleCueGroup_addText(
-            env, java, *text, layout.x, layout.y, layout.width, layout.height,
+            env, java, *text, spans, layout.x, layout.y, layout.width,
+            layout.height,
             layout.space == media::SubtitleLayout::Space::kViewport,
             static_cast<float>(layout.horizontal) * 0.5f,
             static_cast<float>(layout.vertical) * 0.5f, layout.canvas_width,
