@@ -1,6 +1,7 @@
 // Copyright (C) 2026 youfa.song <vsyfar@gmail.com>
 #include "../api/player.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -480,6 +481,35 @@ TEST_F(RealPlayerIntegrationTest, PublishesMp4TrackMetadata) {
   EXPECT_EQ(first->track_info()->description.codec_tag, "avc1");
   EXPECT_EQ(second->track_info()->description.id, 2);
   EXPECT_EQ(second->track_info()->description.handler_name, "Alternate camera");
+}
+
+TEST(MatroskaDemuxTest, PublishesMatroskaSurroundAudioFormats) {
+  const char* path = std::getenv("AVP_TEST_MKV_SURROUND_AUDIO");
+  if (!path) {
+    GTEST_SKIP();
+  }
+  auto demuxer = media::InternalDemuxerFactory().CreateDemuxer(
+      std::make_shared<base::FileSource>(path));
+  ASSERT_TRUE(demuxer);
+
+  using media::CodecId;
+  const std::array<std::pair<CodecId, const char*>, 4> formats{{
+      {CodecId::AVE_CODEC_ID_TRUEHD, "audio/vnd.dolby.mlp"},
+      {CodecId::AVE_CODEC_ID_AC3, "audio/ac3"},
+      {CodecId::AVE_CODEC_ID_DTS, "audio/vnd.dts"},
+      {CodecId::AVE_CODEC_ID_EAC3, "audio/eac3"},
+  }};
+  ASSERT_EQ(demuxer->GetTrackCount(), formats.size() + 1);
+  for (size_t i = 0; i < formats.size(); ++i) {
+    std::shared_ptr<media::MediaMeta> track;
+    ASSERT_EQ(demuxer->GetTrackFormat(track, i + 1), OK);
+    ASSERT_TRUE(track);
+    EXPECT_EQ(track->stream_type(), media::MediaType::AUDIO);
+    EXPECT_EQ(track->codec(), formats[i].first);
+    EXPECT_EQ(track->mime(), formats[i].second);
+    EXPECT_EQ(media::MimeToCodecId(formats[i].second), track->codec());
+    EXPECT_EQ(track->sample_rate(), 48000U);
+  }
 }
 
 // Run with AVP_TEST_MULTI_VIDEO pointing to a video-only MP4 with two tracks.

@@ -188,6 +188,12 @@ def run_host(args, fixtures):
            "-threads:v:1", "1", "-metadata:s:v:0", "language=eng",
            "-metadata:s:v:1", "handler_name=Alternate camera", multi)
     ffmpeg("-i", seek_mp4, "-c", "copy", seek_mkv)
+    surround_mkv = fixtures / "surround.mkv"
+    ffmpeg("-i", single, "-f", "lavfi", "-i", "sine=sample_rate=48000",
+           "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "1:a",
+           "-map", "1:a", "-t", "1", "-c:v", "copy", "-c:a:0", "truehd",
+           "-c:a:1", "ac3", "-c:a:2", "dca", "-c:a:3", "eac3",
+           "-strict", "experimental", surround_mkv)
     ffmpeg("-i", seek_mp4, "-c", "copy", "-movflags",
            "+empty_moov+frag_keyframe+default_base_moof", seek_fragmented)
     subtitled = fixtures / "captions.mkv"
@@ -206,6 +212,7 @@ def run_host(args, fixtures):
     env = os.environ.copy()
     env.update(AVP_TEST_SUBTITLED=str(subtitled), AVP_TEST_TX3G=str(tx3g), AVP_TEST_VIDEO=str(single), AVP_TEST_MULTI_VIDEO=str(multi),
                AVP_TEST_SEEK_VIDEO=str(seek_mp4), AVP_TEST_TRACK_METADATA=str(multi))
+    env["AVP_TEST_MKV_SURROUND_AUDIO"] = str(surround_mkv)
     print("\n=== MP4 playback ===", flush=True)
     run(binary, env=env, timeout=120)
     for audio in (False, True):
