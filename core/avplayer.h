@@ -57,7 +57,8 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
       TunnelPlaybackConfig tunnel_playback_config = TunnelPlaybackConfig::OFF,
       int32_t audio_session_id = 0,
       std::shared_ptr<AVSyncControllerImpl> clock = nullptr,
-      std::vector<std::string> preferred_subtitle_languages = {});
+      std::vector<std::string> preferred_subtitle_languages = {},
+      bool aac_offload_adts_enabled = false);
 
   ~AvPlayer() override;
 
@@ -284,6 +285,7 @@ AVE_EXPORT class AvPlayer : public Player, public Handler {
   bool pending_start_with_prepare_async_;
   bool paused_for_buffering_;
   bool sync_enabled_ = true;
+  bool aac_offload_adts_enabled_;
   AudioPassthroughPolicy passthrough_policy_ =
       AudioPassthroughPolicy::ALWAYS_PCM;
   const TunnelPlaybackConfig tunnel_playback_config_;

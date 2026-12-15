@@ -63,6 +63,10 @@ public class SettingsActivity extends AppCompatActivity {
                 settings::tunnelPlayback,
                 settings::setTunnelPlayback);
 
+        bindSwitch(
+                R.id.aacOffloadAdts,
+                settings.aacOffloadAdtsEnabled(),
+                settings::setAacOffloadAdtsEnabled);
         bindSwitch(R.id.audioOnly, settings.audioOnly(), settings::setAudioOnly);
         bindSwitch(R.id.mediaOnly, settings.mediaOnly(), settings::setMediaOnly);
         bindSwitch(R.id.seekLogs, settings.seekLogsEnabled(), settings::setSeekLogsEnabled);

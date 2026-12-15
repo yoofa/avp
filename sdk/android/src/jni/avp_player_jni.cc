@@ -61,6 +61,7 @@ AvpPlayerJni::AvpPlayerJni(
     const jni_zero::JavaRef<jobject>& j_http_provider,
     jboolean sync_enabled,
     player::AudioPassthroughPolicy audio_passthrough_policy,
+    jboolean aac_offload_adts_enabled,
     jboolean audio_only,
     player::TunnelPlaybackConfig tunnel_playback_config,
     jint audio_session_id,
@@ -85,6 +86,7 @@ AvpPlayerJni::AvpPlayerJni(
   }
   builder.setSyncEnabled(sync_enabled)
       .setAudioPassthroughPolicy(audio_passthrough_policy)
+      .setAacOffloadAdtsEnabled(aac_offload_adts_enabled)
       .setTunnelPlaybackConfig(tunnel_playback_config)
       .setPreferredSubtitleLanguages(std::move(preferred_subtitle_languages))
       .setAudioSessionId(audio_session_id)
@@ -604,14 +606,16 @@ static jlong JNI_AvpPlayer_Init(
     const jni_zero::JavaRef<jobject>& httpProvider,
     jboolean syncEnabled,
     player::AudioPassthroughPolicy audioPassthroughPolicy,
+    jboolean aacOffloadAdtsEnabled,
     jboolean audioOnly,
     player::TunnelPlaybackConfig tunnelPlaybackConfig,
     jint audioSessionId,
     std::vector<std::string>& preferredSubtitleLanguages) {
   auto* player =
       new AvpPlayerJni(env, caller, audioDevice, httpProvider, syncEnabled,
-                       audioPassthroughPolicy, audioOnly, tunnelPlaybackConfig,
-                       audioSessionId, std::move(preferredSubtitleLanguages));
+                       audioPassthroughPolicy, aacOffloadAdtsEnabled, audioOnly,
+                       tunnelPlaybackConfig, audioSessionId,
+                       std::move(preferredSubtitleLanguages));
   return reinterpret_cast<jlong>(player);
 }
 

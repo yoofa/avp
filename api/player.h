@@ -137,6 +137,13 @@ class Player {
      * @param policy The passthrough policy to use for the player lifetime.
      * @return A reference to the Builder object.
      */
+    // Wrap raw AAC-LC access units in ADTS for non-tunneled offload.
+    // Disabled by default. Existing ADTS frames are preserved.
+    Builder& setAacOffloadAdtsEnabled(bool enabled) {
+      aac_offload_adts_enabled_ = enabled;
+      return *this;
+    }
+
     Builder& setAudioPassthroughPolicy(AudioPassthroughPolicy policy) {
       passthrough_policy_ = policy;
       return *this;
@@ -183,6 +190,7 @@ class Player {
     std::shared_ptr<ave::media::AudioDevice> audio_device_;
     std::shared_ptr<HTTPProvider> http_provider_;
     bool sync_enabled_ = true;
+    bool aac_offload_adts_enabled_ = false;
     AudioPassthroughPolicy passthrough_policy_ =
         AudioPassthroughPolicy::ALWAYS_PCM;
     bool audio_only_ = false;

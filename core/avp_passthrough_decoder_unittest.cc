@@ -7,6 +7,7 @@
 
 #include "avp_passthrough_decoder.h"
 
+#include <array>
 #include <cstring>
 #include <vector>
 
@@ -50,19 +51,51 @@ TEST_F(AVPPassthroughDecoderTest, PassesRawAacOffloadPacketUnchanged) {
   const std::vector<uint8_t> payload = {0x11, 0x22, 0x33, 0x44};
 
   auto prepared = AVPPassthroughDecoder::PreparePacketForOffload(
-      CreateTestAACPacket(payload), CreateAacOffloadConfig(), nullptr);
+      CreateTestAACPacket(payload), CreateAacOffloadConfig(), nullptr, false);
 
   ASSERT_NE(prepared, nullptr);
   EXPECT_EQ(prepared->size(), payload.size());
   EXPECT_TRUE(std::equal(payload.begin(), payload.end(), prepared->data()));
 }
 
+TEST_F(AVPPassthroughDecoderTest, FramesRawAacLcBeforeOffload) {
+  // AudioSpecificConfig from the MP4 sample: AAC-LC, 32 kHz, mono.
+  const std::array<uint8_t, 2> asc_bytes{0x12, 0x88};
+  const auto asc =
+      std::make_shared<base::Buffer>(asc_bytes.data(), asc_bytes.size());
+  const std::vector<uint8_t> payload(4096, 0x11);
+  const auto packet = CreateTestAACPacket(payload);
+  const auto config = CreateAacOffloadConfig();
+  const auto framed =
+      AVPPassthroughDecoder::PreparePacketForOffload(packet, config, asc, true);
+  const std::array<uint8_t, 7> header{0xff, 0xf1, 0x54, 0x42, 0x00, 0xff, 0xfc};
+  ASSERT_EQ(framed->size(), payload.size() + header.size());
+  EXPECT_TRUE(framed->audio_info()->has_adts_header);
+  EXPECT_EQ(AVPPassthroughDecoder::PreparePacketForOffload(packet, config, asc,
+                                                           false),
+            packet);
+  EXPECT_TRUE(std::equal(header.begin(), header.end(), framed->data()));
+  EXPECT_TRUE(std::equal(payload.begin(), payload.end(),
+                         framed->data() + header.size()));
+  EXPECT_EQ(framed->meta()->pts(), packet->meta()->pts());
+  EXPECT_EQ(framed->meta()->duration(), packet->meta()->duration());
+  EXPECT_EQ(
+      AVPPassthroughDecoder::PreparePacketForOffload(framed, config, asc, true),
+      framed);
+}
+
 TEST_F(AVPPassthroughDecoderTest, DoesNotDoubleWrapAdtsAacOffloadPacket) {
   const std::vector<uint8_t> adts_packet = {0xFF, 0xF1, 0x50, 0x80, 0x01, 0x7F,
                                             0xFC, 0x11, 0x22, 0x33, 0x44};
 
+  const std::array<uint8_t, 2> asc_bytes{0x12, 0x10};
+  const auto asc =
+      std::make_shared<base::Buffer>(asc_bytes.data(), asc_bytes.size());
+  auto packet = CreateTestAACPacket(adts_packet);
+  packet->audio_info()->has_adts_header = true;
   auto prepared = AVPPassthroughDecoder::PreparePacketForOffload(
-      CreateTestAACPacket(adts_packet), CreateAacOffloadConfig(), nullptr);
+      packet, CreateAacOffloadConfig(), asc, true);
+  EXPECT_EQ(prepared, packet);
 
   ASSERT_NE(prepared, nullptr);
   EXPECT_EQ(prepared->size(), adts_packet.size());

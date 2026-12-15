@@ -62,7 +62,8 @@ std::shared_ptr<AVPDecoderBase> AVPDecoderFactory::CreateDecoder(
     std::shared_ptr<AVPRender> render,
     const std::shared_ptr<MediaMeta>& format,
     std::shared_ptr<VideoRender> video_render,
-    DecoderType decoder_type) {
+    DecoderType decoder_type,
+    bool aac_offload_adts_enabled) {
   if (!format) {
     AVE_LOG(LS_ERROR) << "CreateDecoder: format is null";
     return nullptr;
@@ -92,8 +93,8 @@ std::shared_ptr<AVPDecoderBase> AVPDecoderFactory::CreateDecoder(
             std::make_shared<AVPDecoder>(codec_factory, notify, source, render);
         return decoder;
       }
-      auto decoder =
-          std::make_shared<AVPPassthroughDecoder>(notify, source, render);
+      auto decoder = std::make_shared<AVPPassthroughDecoder>(
+          notify, source, render, aac_offload_adts_enabled);
       return decoder;
     }
 

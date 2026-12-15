@@ -35,13 +35,15 @@ class AVPPassthroughDecoder : public AVPDecoderBase {
  public:
   AVPPassthroughDecoder(const std::shared_ptr<Message>& notify,
                         const std::shared_ptr<ContentSource>& source,
-                        const std::shared_ptr<AVPRender>& render);
+                        const std::shared_ptr<AVPRender>& render,
+                        bool aac_offload_adts_enabled);
   ~AVPPassthroughDecoder() override;
 
   static std::shared_ptr<MediaFrame> PreparePacketForOffload(
       const std::shared_ptr<MediaFrame>& packet,
       const media::audio_config_t& audio_config,
-      const std::shared_ptr<base::Buffer>& codec_private_data);
+      const std::shared_ptr<base::Buffer>& codec_private_data,
+      bool aac_offload_adts_enabled);
 
  protected:
   // AVPDecoderBase implementation
@@ -84,6 +86,7 @@ class AVPPassthroughDecoder : public AVPDecoderBase {
   std::shared_ptr<MediaFrame> pending_audio_access_unit_;
   status_t pending_audio_err_;
   media::audio_config_t audio_config_;
+  const bool aac_offload_adts_enabled_;
   std::shared_ptr<base::Buffer> codec_private_data_;
 
   // For buffer generation tracking

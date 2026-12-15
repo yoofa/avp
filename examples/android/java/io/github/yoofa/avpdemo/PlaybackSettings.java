@@ -35,6 +35,14 @@ final class PlaybackSettings {
         preferences.edit().putInt(PASSTHROUGH, policy).apply();
     }
 
+    boolean aacOffloadAdtsEnabled() {
+        return preferences.getBoolean("aac_offload_adts", false);
+    }
+
+    void setAacOffloadAdtsEnabled(boolean enabled) {
+        preferences.edit().putBoolean("aac_offload_adts", enabled).apply();
+    }
+
     int tunnelPlayback() {
         return preferences.getInt("tunnel_playback", AvpPlayer.TUNNEL_PLAYBACK_OFF);
     }

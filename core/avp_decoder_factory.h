@@ -52,7 +52,8 @@ class AVPDecoderFactory {
       std::shared_ptr<AVPRender> render,
       const std::shared_ptr<MediaMeta>& format,
       std::shared_ptr<VideoRender> video_render = nullptr,
-      DecoderType decoder_type = DECODER_NORMAL);
+      DecoderType decoder_type = DECODER_NORMAL,
+      bool aac_offload_adts_enabled = false);
 
   /**
    * @brief Determines the appropriate decoder type based on format and

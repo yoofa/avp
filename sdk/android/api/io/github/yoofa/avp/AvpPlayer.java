@@ -181,6 +181,7 @@ public class AvpPlayer {
                                 builder.httpProvider,
                                 builder.syncEnabled,
                                 builder.audioPassthroughPolicy,
+                                builder.aacOffloadAdtsEnabled,
                                 builder.audioOnly,
                                 builder.tunnelPlaybackConfig,
                                 audioSessionId,
@@ -577,6 +578,7 @@ public class AvpPlayer {
         private @Nullable HttpProvider httpProvider;
         private boolean syncEnabled = true;
         private int audioPassthroughPolicy;
+        private boolean aacOffloadAdtsEnabled;
         private int tunnelPlaybackConfig;
         private int audioSessionId;
         private final @Nullable Context context;
@@ -621,6 +623,12 @@ public class AvpPlayer {
                 throw new IllegalArgumentException("Unknown tunnel playback config: " + config);
             }
             tunnelPlaybackConfig = config;
+            return this;
+        }
+
+        /** Adds ADTS headers to raw AAC-LC for non-tunneled offload when enabled. */
+        public Builder setAacOffloadAdtsEnabled(boolean enabled) {
+            this.aacOffloadAdtsEnabled = enabled;
             return this;
         }
 
@@ -779,6 +787,7 @@ public class AvpPlayer {
                 HttpProvider httpProvider,
                 boolean syncEnabled,
                 @JniType("ave::player::AudioPassthroughPolicy") int audioPassthroughPolicy,
+                boolean aacOffloadAdtsEnabled,
                 boolean audioOnly,
                 @JniType("ave::player::TunnelPlaybackConfig") int tunnelPlaybackConfig,
                 int audioSessionId,

@@ -380,9 +380,10 @@ status_t AVPDecoder::FillCodecBuffer(
   const uint8_t* packet_data = packet->data();
   size_t packet_size = packet->size();
 
-  if (is_audio_ && packet &&
-      packet->meta()->mime() == media::MEDIA_MIMETYPE_AUDIO_AAC &&
-      packet_size >= 7) {
+  if (const auto* audio = packet->meta()->stream_type() == MediaType::AUDIO
+                              ? packet->audio_info()
+                              : nullptr;
+      is_audio_ && audio && audio->has_adts_header) {
     media::ADTSHeader adts_header{};
     if (media::ParseADTSHeader(packet_data, packet_size, &adts_header) == OK) {
       const size_t adts_header_size = adts_header.protection_absent ? 7 : 9;

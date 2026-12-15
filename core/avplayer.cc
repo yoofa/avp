@@ -62,7 +62,8 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
                    TunnelPlaybackConfig tunnel_playback_config,
                    int32_t audio_session_id,
                    std::shared_ptr<AVSyncControllerImpl> clock,
-                   std::vector<std::string> preferred_subtitle_languages)
+                   std::vector<std::string> preferred_subtitle_languages,
+                   bool aac_offload_adts_enabled)
     : task_runner_factory_(ave::base::CreateDefaultTaskRunnerFactory()),
       content_source_factory_(std::move(content_source_factory)),
       codec_factory_(std::move(codec_factory)),
@@ -88,6 +89,7 @@ AvPlayer::AvPlayer(std::shared_ptr<ContentSourceFactory> content_source_factory,
       clock ? std::move(clock) : std::make_shared<AVSyncControllerImpl>();
   sync_enabled_ = sync_enabled;
   passthrough_policy_ = passthrough_policy;
+  aac_offload_adts_enabled_ = aac_offload_adts_enabled;
   audio_only_ = audio_only;
   configured_audio_only_ = audio_only;
   subtitles_ = std::make_unique<AVPSubtitleDecoder>(
@@ -517,7 +519,7 @@ std::shared_ptr<AVPDecoderBase> AvPlayer::CreateSessionDecoder(
     AVPDecoderFactory::DecoderType type) {
   return AVPDecoderFactory::CreateDecoder(
       codec_factory_, notify, source_, render, format,
-      audio ? nullptr : video_render_sink_, type);
+      audio ? nullptr : video_render_sink_, type, aac_offload_adts_enabled_);
 }
 
 status_t AvPlayer::InstantiateDecoder(bool audio,

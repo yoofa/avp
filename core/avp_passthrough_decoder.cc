@@ -44,7 +44,8 @@ const size_t kMaxPassthroughQueueFrames = 10;
 AVPPassthroughDecoder::AVPPassthroughDecoder(
     const std::shared_ptr<Message>& notify,
     const std::shared_ptr<ContentSource>& source,
-    const std::shared_ptr<AVPRender>& render)
+    const std::shared_ptr<AVPRender>& render,
+    bool aac_offload_adts_enabled)
     : AVPDecoderBase(notify, source, render),
       skip_rendering_until_media_time_us_(-1LL),
       reached_eos_(true),
@@ -54,6 +55,7 @@ AVPPassthroughDecoder::AVPPassthroughDecoder(
       pending_audio_access_unit_(nullptr),
       pending_audio_err_(OK),
       audio_config_(media::DefaultAudioConfig),
+      aac_offload_adts_enabled_(aac_offload_adts_enabled),
       buffer_generation_(0) {
   AVE_LOG(LS_VERBOSE) << "AVPPassthroughDecoder created";
 }
@@ -194,7 +196,8 @@ std::shared_ptr<MediaFrame> AVPPassthroughDecoder::AggregateBuffer(
     return packet;
   }
 
-  if (packet_size >= kAggregateBufferSizeBytes) {
+  if (!packet_audio_info->has_adts_header ||
+      packet_size >= kAggregateBufferSizeBytes) {
     if (!aggregate_buffer_ || aggregate_buffer_->size() == 0) {
       return packet;
     }
@@ -262,7 +265,7 @@ std::shared_ptr<MediaFrame> AVPPassthroughDecoder::AggregateBuffer(
 status_t AVPPassthroughDecoder::DequeueAccessUnit(
     std::shared_ptr<MediaFrame>& packet) {
   status_t err = OK;
-  if (pending_audio_access_unit_ != nullptr) {
+  if (pending_audio_access_unit_ || pending_audio_err_ != OK) {
     packet = pending_audio_access_unit_;
     pending_audio_access_unit_ = nullptr;
     err = pending_audio_err_;
@@ -316,7 +319,7 @@ status_t AVPPassthroughDecoder::FetchInputData(
       }
       return err;
     }
-  } while (packet == nullptr);
+  } while (!packet && pending_audio_err_ == OK);
 
   AVE_LOG(LS_VERBOSE) << "FetchInputData: got packet of size "
                       << packet->size();
@@ -327,16 +330,55 @@ status_t AVPPassthroughDecoder::FetchInputData(
 std::shared_ptr<MediaFrame> AVPPassthroughDecoder::PreparePacketForOffload(
     const std::shared_ptr<MediaFrame>& packet,
     const media::audio_config_t& audio_config,
-    const std::shared_ptr<base::Buffer>& codec_private_data) {
-  (void)audio_config;
-  (void)codec_private_data;
-  return packet;
+    const std::shared_ptr<base::Buffer>& codec_private_data,
+    bool aac_offload_adts_enabled) {
+  constexpr size_t kAdtsHeaderSize = 7;
+  constexpr size_t kMaxAdtsPayloadSize = 8191 - kAdtsHeaderSize;
+  if (!aac_offload_adts_enabled || !packet || packet->size() == 0 ||
+      packet->size() > kMaxAdtsPayloadSize ||
+      audio_config.format != media::AUDIO_FORMAT_AAC_LC ||
+      audio_config.hw_av_sync || !codec_private_data ||
+      codec_private_data->size() < 2) {
+    return packet;
+  }
+
+  const auto* audio = packet->audio_info();
+  if (!audio || audio->has_adts_header) {
+    return packet;
+  }
+
+  const auto* asc = codec_private_data->data();
+  const unsigned audio_object_type = asc[0] >> 3;
+  const unsigned frequency_index = ((asc[0] & 7U) << 1) | (asc[1] >> 7);
+  const unsigned channel_config = (asc[1] >> 3) & 15U;
+  if (audio_object_type != 2 || frequency_index >= 13 || channel_config == 0 ||
+      channel_config > 7 || (asc[1] & 7U) != 0) {
+    return packet;
+  }
+
+  // Give every raw AAC-LC access unit a boundary before batching writes.
+  const size_t size = packet->size() + kAdtsHeaderSize;
+  auto framed = MediaFrame::CreateShared(size, media::MediaType::AUDIO);
+  *framed->meta() = *packet->meta();
+  framed->audio_info()->has_adts_header = true;
+  auto* data = framed->data();
+  data[0] = 0xff;
+  data[1] = 0xf1;
+  data[2] =
+      static_cast<uint8_t>(((audio_object_type - 1) << 6) |
+                           (frequency_index << 2) | (channel_config >> 2));
+  data[3] = static_cast<uint8_t>(((channel_config & 3) << 6) | (size >> 11));
+  data[4] = static_cast<uint8_t>(size >> 3);
+  data[5] = static_cast<uint8_t>(((size & 7) << 5) | 0x1f);
+  data[6] = 0xfc;
+  std::memcpy(data + kAdtsHeaderSize, packet->data(), packet->size());
+  return framed;
 }
 
 void AVPPassthroughDecoder::OnInputBufferFilled(
     const std::shared_ptr<MediaFrame>& packet) {
-  auto prepared_packet =
-      PreparePacketForOffload(packet, audio_config_, codec_private_data_);
+  auto prepared_packet = PreparePacketForOffload(
+      packet, audio_config_, codec_private_data_, aac_offload_adts_enabled_);
   if (audio_config_.format == media::AUDIO_FORMAT_AAC_LC &&
       !audio_config_.hw_av_sync) {
     prepared_packet = AggregateBuffer(prepared_packet);

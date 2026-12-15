@@ -142,6 +142,17 @@
                         app:dividerInsetEnd="16dp" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/aacOffloadAdts"
+                        style="@style/AvpSetting"
+                        android:text="@string/aac_offload_adts" />
+
+                    <com.google.android.material.divider.MaterialDivider
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:dividerInsetStart="16dp"
+                        app:dividerInsetEnd="16dp" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/audioOnly"
                         style="@style/AvpSetting"
                         android:text="@string/audio_only" />

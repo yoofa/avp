@@ -268,6 +268,7 @@ public class PlayerActivity extends AppCompatActivity {
             }
             builder.setPreferredSubtitleLanguages(subtitleLanguages.toArray(new String[0]));
             builder.setAudioPassthroughPolicy(settings.passthrough())
+                    .setAacOffloadAdtsEnabled(settings.aacOffloadAdtsEnabled())
                     .setTunnelPlaybackConfig(settings.tunnelPlayback())
                     .setAudioOnly(audioOnly);
             AvpPlayer opening = builder.build();
